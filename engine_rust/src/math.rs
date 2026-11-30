@@ -53,6 +53,98 @@ pub fn adjust_quantity_down(raw_qty: u64, step_size: u64) -> u64 {
     (raw_qty / step_size) * step_size
 }
 
+/// Rounds down to a quantity that satisfies both Binance LOT_SIZE (used by
+/// conditional limit orders) and MARKET_LOT_SIZE (used by entry MARKET orders).
+/// The Chinese remainder theorem handles differing step sizes and minimums.
+pub fn adjust_quantity_for_filters(raw_qty: u64, filters: &SymbolFilters) -> u64 {
+    let lot_step = filters.step_size as i128;
+    let market_step = filters.market_step_size as i128;
+    if lot_step <= 0 || market_step <= 0 {
+        return 0;
+    }
+
+    let lot_min = filters.min_qty as i128;
+    let market_min = filters.market_min_qty as i128;
+    let divisor = gcd(filters.step_size, filters.market_step_size) as i128;
+    let difference = market_min - lot_min;
+    if difference % divisor != 0 {
+        return 0;
+    }
+
+    let lot_reduced = lot_step / divisor;
+    let market_reduced = market_step / divisor;
+    let multiple = if market_reduced == 1 {
+        0
+    } else {
+        let Some(inverse) =
+            modular_inverse(lot_reduced.rem_euclid(market_reduced), market_reduced)
+        else {
+            return 0;
+        };
+        ((difference / divisor).rem_euclid(market_reduced) * inverse)
+            .rem_euclid(market_reduced)
+    };
+
+    let Some(common_step) = lot_reduced.checked_mul(market_step) else {
+        return 0;
+    };
+    let first = (lot_min + lot_step * multiple).rem_euclid(common_step);
+    let lower_bound = lot_min.max(market_min);
+    let first_at_or_above_min = if first >= lower_bound {
+        first
+    } else {
+        let distance = lower_bound - first;
+        let repeats = (distance + common_step - 1) / common_step;
+        let Some(increment) = repeats.checked_mul(common_step) else {
+            return 0;
+        };
+        let Some(candidate) = first.checked_add(increment) else {
+            return 0;
+        };
+        candidate
+    };
+
+    let max_qty = filters.max_qty.min(filters.market_max_qty) as i128;
+    let upper_bound = (raw_qty as i128).min(max_qty);
+    if first_at_or_above_min > upper_bound {
+        return 0;
+    }
+
+    let final_qty = first_at_or_above_min
+        + ((upper_bound - first_at_or_above_min) / common_step) * common_step;
+    u64::try_from(final_qty).unwrap_or(0)
+}
+
+fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let remainder = a % b;
+        a = b;
+        b = remainder;
+    }
+    a
+}
+
+fn modular_inverse(value: i128, modulus: i128) -> Option<i128> {
+    let (g, x) = extended_gcd(value, modulus);
+    (g == 1).then(|| x.rem_euclid(modulus))
+}
+
+fn extended_gcd(mut a: i128, mut b: i128) -> (i128, i128) {
+    let (mut old_s, mut s) = (1i128, 0i128);
+    while b != 0 {
+        let quotient = a / b;
+        (a, b) = (b, a - quotient * b);
+        (old_s, s) = (s, old_s - quotient * s);
+    }
+    (a, old_s)
+}
+
+/// Calculates quote notional after quantity rounding, using the fixed 1e8 scale.
+pub fn notional_for_quantity(qty: u64, price_scaled: u64) -> u64 {
+    let value = qty as u128 * price_scaled as u128 / SCALE as u128;
+    value.min(u64::MAX as u128) as u64
+}
+
 /// Rounds price to the symbol tick size, up (`ceil`) or down (`floor`).
 #[inline]
 pub fn adjust_price(price: u64, tick_size: u64, round_up: bool) -> u64 {
@@ -72,7 +164,16 @@ pub fn adjust_price(price: u64, tick_size: u64, round_up: bool) -> u64 {
 /// Minimum-viability check for an order.
 #[inline]
 pub fn validate_order(notional: u64, qty: u64, filters: &SymbolFilters) -> bool {
-    qty >= filters.min_qty && notional >= filters.min_notional && qty > 0
+    filters.step_size > 0
+        && filters.market_step_size > 0
+        && qty >= filters.min_qty
+        && qty <= filters.max_qty
+        && (qty - filters.min_qty) % filters.step_size == 0
+        && qty >= filters.market_min_qty
+        && qty <= filters.market_max_qty
+        && (qty - filters.market_min_qty) % filters.market_step_size == 0
+        && notional >= filters.min_notional
+        && qty > 0
 }
 
 /// `notional = balance * allocation_bps * leverage / 10_000`
@@ -233,6 +334,51 @@ mod tests {
         assert_eq!(adjust_quantity_down(1_550_000, step), 1_500_000);
         assert_eq!(adjust_quantity_down(99_999, step), 0);
         assert_eq!(adjust_quantity_down(123, 0), 0);
+    }
+
+    #[test]
+    fn quantity_satisfies_lot_and_market_filters_together() {
+        let mut info = SymbolInfo {
+            symbol: "BTCUSDT".into(),
+            status: "TRADING".into(),
+            filters: vec![
+                Filter::LotSize {
+                    min_qty: "0.001".into(),
+                    max_qty: "1000".into(),
+                    step_size: "0.002".into(),
+                },
+                Filter::MarketLotSize {
+                    min_qty: "0.002".into(),
+                    max_qty: "10".into(),
+                    step_size: "0.003".into(),
+                },
+                Filter::PriceFilter {
+                    min_price: "0.01".into(),
+                    max_price: "1000000".into(),
+                    tick_size: "0.1".into(),
+                },
+            ],
+        };
+        let filters = SymbolFilters::from_symbol_info(&info).unwrap();
+        let qty = adjust_quantity_for_filters(600_000, &filters);
+
+        // The first shared quantity is 0.005 and the next is 0.011.
+        assert_eq!(qty, 500_000);
+        assert!(validate_order(5 * SCALE, qty, &filters));
+        assert_eq!(adjust_quantity_for_filters(499_999, &filters), 0);
+
+        // Incompatible minimum/step offsets make the symbol unusable.
+        info.filters[1] = Filter::MarketLotSize {
+            min_qty: "0.0025".into(),
+            max_qty: "10".into(),
+            step_size: "0.003".into(),
+        };
+        assert!(SymbolFilters::from_symbol_info(&info).is_none());
+    }
+
+    #[test]
+    fn notional_uses_rounded_quantity() {
+        assert_eq!(notional_for_quantity(1_500_000, 50_000 * PRICE_SCALE), 750 * SCALE);
     }
 
     #[test]

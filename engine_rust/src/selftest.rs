@@ -7,9 +7,10 @@
 use anyhow::{bail, Result};
 
 use crate::math::{
-    adjust_price, adjust_quantity_down, calculate_notional, format_price, format_quantity,
-    price_after_bps, price_scaled_to_f64, price_to_scaled, quantity_from_notional,
-    stop_limit_price, stop_loss_price, take_profit_price, validate_order,
+    adjust_price, adjust_quantity_for_filters, calculate_notional, format_price,
+    format_quantity, notional_for_quantity, price_after_bps, price_scaled_to_f64,
+    price_to_scaled, quantity_from_notional, stop_limit_price, stop_loss_price,
+    take_profit_price, validate_order,
 };
 use crate::signal;
 use crate::types::{Filter, Side, SymbolInfo, SymbolFilters};
@@ -85,7 +86,8 @@ pub fn run() -> Result<()> {
     let price = price_to_scaled(last_price);
     let notional = calculate_notional(balance_scaled, allocation_bps, leverage);
     let raw_qty = quantity_from_notional(notional, price);
-    let qty = adjust_quantity_down(raw_qty, filters.step_size);
+    let qty = adjust_quantity_for_filters(raw_qty, &filters);
+    let actual_notional = notional_for_quantity(qty, price);
 
     println!(
         "  sizing     : balance=1000 USDT alloc=30% lev={leverage}x -> notional={} USDT qty={}",
@@ -93,7 +95,7 @@ pub fn run() -> Result<()> {
         format_quantity(qty, &filters)
     );
 
-    if !validate_order(notional, qty, &filters) {
+    if !validate_order(actual_notional, qty, &filters) {
         bail!("computed order is below exchange minimums");
     }
     if qty == 0 {

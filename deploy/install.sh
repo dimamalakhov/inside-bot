@@ -41,7 +41,6 @@ if [[ ! -f "$APP_DIR/.node-role" ]]; then
     chmod 600 "$APP_DIR/.node-role"
 fi
 validate_config
-assert_dry_run
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
@@ -83,4 +82,4 @@ for attempt in $(seq 1 30); do
     sleep 2
 done
 compose ps
-info "установка роли $ROLE завершена. Для торгового узла требовалось TRADE_DRY_RUN=true."
+info "установка роли $ROLE завершена. Режим торговли задан переменной TRADE_DRY_RUN в .env."

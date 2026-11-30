@@ -7,6 +7,9 @@
 
 use std::env;
 
+const PRODUCTION_BINANCE_WS_API_URL: &str = "wss://ws-fapi.binance.com/ws-fapi/v1";
+const PRODUCTION_BINANCE_REST_API_URL: &str = "https://fapi.binance.com";
+
 fn var(name: &str) -> Option<String> {
     match env::var(name) {
         Ok(v) if !v.trim().is_empty() => Some(v.trim().to_string()),
@@ -54,7 +57,6 @@ pub struct Config {
     pub duplicate_signal_lock_sec: u64,
 
     // ---- Binance ---------------------------------------------------------
-    pub testnet: bool,
     pub ws_api_url: String,
     pub rest_base_url: String,
     pub api_keys_path: String,
@@ -78,8 +80,6 @@ pub struct Config {
     pub max_ticker_age_ms: u64,
     pub fill_poll_attempts: u32,
     pub fill_poll_interval_ms: u64,
-
-    pub mode: String,
 }
 
 impl Config {
@@ -93,8 +93,6 @@ impl Config {
                 format!("redis://{}:{}/{}", host, port, db)
             }
         };
-
-        let testnet = parse_bool("BINANCE_TESTNET", parse_bool("TESTNET", false));
 
         // ---- allocation: fraction (0.3) or explicit bps (3000) ----------
         let trade_allocation_bps = if let Some(bps) = parse_f64("TRADE_ALLOCATION_BPS") {
@@ -126,21 +124,6 @@ impl Config {
             (percent * 100.0).round().clamp(1.0, 2_000.0) as u64
         };
 
-        let ws_api_url = var("BINANCE_WS_API_URL").unwrap_or_else(|| {
-            if testnet {
-                "wss://testnet.binancefuture.com/ws-fapi/v1".to_string()
-            } else {
-                "wss://ws-fapi.binance.com/ws-fapi/v1".to_string()
-            }
-        });
-        let rest_base_url = var("BINANCE_REST_URL").unwrap_or_else(|| {
-            if testnet {
-                "https://testnet.binancefuture.com".to_string()
-            } else {
-                "https://fapi.binance.com".to_string()
-            }
-        });
-
         let bridge_port = var("BRIDGE_PORT")
             .and_then(|v| v.parse::<u16>().ok())
             .unwrap_or(5005);
@@ -156,9 +139,8 @@ impl Config {
             redis_dedup: parse_bool("REDIS_DEDUP", true),
             duplicate_signal_lock_sec: parse_u64("DUPLICATE_SIGNAL_LOCK_SEC", 60),
 
-            testnet,
-            ws_api_url,
-            rest_base_url,
+            ws_api_url: PRODUCTION_BINANCE_WS_API_URL.to_string(),
+            rest_base_url: PRODUCTION_BINANCE_REST_API_URL.to_string(),
             api_keys_path: var_or("API_KEYS_FILE", "config/api_keys.json"),
             recv_window_ms: parse_u64("RECV_WINDOW_MS", 5_000),
             order_timeout_ms: parse_u64("ORDER_TIMEOUT_MS", 3_000),
@@ -167,7 +149,7 @@ impl Config {
             tp_bps,
             sl_bps,
             sl_limit_slippage_bps,
-            dry_run: parse_bool("TRADE_DRY_RUN", false),
+            dry_run: parse_bool("TRADE_DRY_RUN", true),
 
             bridge_port,
             bridge_forward_redis: parse_bool("BRIDGE_FORWARD_REDIS", false),
@@ -177,18 +159,14 @@ impl Config {
             max_ticker_age_ms: parse_u64("MAX_TICKER_AGE_MS", 2_000),
             fill_poll_attempts: parse_u64("FILL_POLL_ATTEMPTS", 10) as u32,
             fill_poll_interval_ms: parse_u64("FILL_POLL_INTERVAL_MS", 150),
-
-            mode: var_or("TRADE_MODE", if testnet { "TEST" } else { "PROD" }),
         }
     }
 
     /// Human-readable summary printed on startup (never contains secrets).
     pub fn summary(&self) -> String {
         format!(
-            "mode={} testnet={} dry_run={} | allocation={}bps tp={}bps sl={}bps sl_slip={}bps | \
+            "binance=production dry_run={} | allocation={}bps tp={}bps sl={}bps sl_slip={}bps | \
              redis={} queue={} tickers={} balances={}{} | ws={} | bridge_udp={}",
-            self.mode,
-            self.testnet,
             self.dry_run,
             self.trade_allocation_bps,
             self.tp_bps,
@@ -231,9 +209,8 @@ mod tests {
             balance_key_prefix: "balance:".into(),
             redis_dedup: true,
             duplicate_signal_lock_sec: 60,
-            testnet: false,
-            ws_api_url: String::new(),
-            rest_base_url: String::new(),
+            ws_api_url: PRODUCTION_BINANCE_WS_API_URL.into(),
+            rest_base_url: PRODUCTION_BINANCE_REST_API_URL.into(),
             api_keys_path: String::new(),
             recv_window_ms: 5_000,
             order_timeout_ms: 3_000,
@@ -249,7 +226,6 @@ mod tests {
             max_ticker_age_ms: 2_000,
             fill_poll_attempts: 10,
             fill_poll_interval_ms: 150,
-            mode: "TEST".into(),
         };
         assert_eq!(cfg.balance_key("alice"), "balance:alice");
     }

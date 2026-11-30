@@ -17,7 +17,7 @@ PYTHON_SCRIPT = PROJECT_ROOT / "engine_python.py"
 processes: List[subprocess.Popen] = []
 
 def signal_handler(sig, frame):
-    print("\n🛑 Shutting down all bots...")
+    print("\n🛑 Останавливаю все боты...")
     for p in processes:
         p.terminate()
     sys.exit(0)
@@ -25,29 +25,29 @@ def signal_handler(sig, frame):
 signal.signal(signal.SIGINT, signal_handler)
 
 def run_python_bot():
-    print("🐍 Starting Python Engine...")
+    print("🐍 Запускаю Python-движок...")
     p = subprocess.Popen([sys.executable, str(PYTHON_SCRIPT)])
     processes.append(p)
 
 def run_rust_bot():
     if not RUST_BIN_PATH.exists():
-        print(f"❌ Rust binary not found at: {RUST_BIN_PATH}")
-        print("💡 Please run: cd engine_rust && cargo build --release")
+        print(f"❌ Не найден бинарный файл Rust: {RUST_BIN_PATH}")
+        print("💡 Соберите его командой: cd engine_rust && cargo build --release")
         return
     
-    print("🦀 Starting Rust Engine...")
+    print("🦀 Запускаю Rust-движок...")
     # Rust reads .env from current dir usually, so we run from project root or pass env?
     # dotenv in Rust looks for .env in current dir or parents.
     p = subprocess.Popen([str(RUST_BIN_PATH)], cwd=str(PROJECT_ROOT))
     processes.append(p)
 
 def main():
-    parser = argparse.ArgumentParser(description="Trading Bot Unified Launcher 🚀")
-    parser.add_argument("--mode", choices=["python", "rust", "duel"], default="python", help="Execution mode")
+    parser = argparse.ArgumentParser(description="Единый запуск торгового бота 🚀")
+    parser.add_argument("--mode", choices=["python", "rust", "duel"], default="python", help="режим запуска")
     
     args = parser.parse_args()
     
-    print(f"🔥 Launching in {args.mode.upper()} mode")
+    print(f"🔥 Запуск в режиме {args.mode.upper()}")
     print("="*40)
 
     if args.mode == "python":
@@ -55,7 +55,7 @@ def main():
     elif args.mode == "rust":
         run_rust_bot()
     elif args.mode == "duel":
-        print("⚔️ DUEL MODE: Starting both engines!")
+        print("⚔️ РЕЖИМ DUEL: запускаю оба движка!")
         run_python_bot()
         time.sleep(1) # Small delay to avoid log mix-up on start
         run_rust_bot()
@@ -67,11 +67,11 @@ def main():
             # Check if processes are alive
             for p in processes:
                 if p.poll() is not None:
-                    print(f"⚠️ Process {p.pid} exited unexpectedly!")
+                    print(f"⚠️ Процесс {p.pid} неожиданно завершился!")
                     processes.remove(p)
             
             if not processes:
-                print("All processes finished. Exiting.")
+                print("Все процессы завершены.")
                 break
     except KeyboardInterrupt:
         pass # Handled by signal_handler

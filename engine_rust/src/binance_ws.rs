@@ -76,6 +76,18 @@ impl OrderKind {
             OrderKind::Stop => "STOP",
         }
     }
+
+    fn is_conditional(self) -> bool {
+        matches!(self, OrderKind::TakeProfit | OrderKind::Stop)
+    }
+
+    fn api_method(self) -> &'static str {
+        if self.is_conditional() {
+            "algoOrder.place"
+        } else {
+            "order.place"
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -403,9 +415,10 @@ where
         WsCommand::Order { spec, tx } => {
             let id = inner.next_request_id();
             let params = build_params(inner, &spec);
+            let method = spec.kind.api_method();
             let request = json!({
                 "id": id.to_string(),
-                "method": "order.place",
+                "method": method,
                 "params": params,
             });
 
@@ -414,7 +427,7 @@ where
                 Pending {
                     kind: PendingKind::Order(tx),
                     created: Instant::now(),
-                    method: "order.place",
+                    method,
                 },
             );
 
@@ -574,6 +587,9 @@ fn fail_all_pending(inner: &Inner, reason: &str) {
 
 fn build_params(inner: &Inner, spec: &OrderSpec) -> Map<String, Value> {
     let mut params = Map::new();
+    if spec.kind.is_conditional() {
+        params.insert("algoType".into(), json!("CONDITIONAL"));
+    }
     params.insert("symbol".into(), json!(spec.symbol));
     params.insert("side".into(), json!(spec.side.as_str()));
     params.insert("type".into(), json!(spec.kind.as_str()));
@@ -582,7 +598,12 @@ fn build_params(inner: &Inner, spec: &OrderSpec) -> Map<String, Value> {
         params.insert("price".into(), json!(price));
     }
     if let Some(stop_price) = &spec.stop_price {
-        params.insert("stopPrice".into(), json!(stop_price));
+        let name = if spec.kind.is_conditional() {
+            "triggerPrice"
+        } else {
+            "stopPrice"
+        };
+        params.insert(name.into(), json!(stop_price));
     }
     if let Some(tif) = spec.time_in_force {
         params.insert("timeInForce".into(), json!(tif));
@@ -590,7 +611,9 @@ fn build_params(inner: &Inner, spec: &OrderSpec) -> Map<String, Value> {
     if spec.reduce_only {
         params.insert("reduceOnly".into(), json!(true));
     }
-    params.insert("newOrderRespType".into(), json!(spec.resp_type.as_str()));
+    if !spec.kind.is_conditional() {
+        params.insert("newOrderRespType".into(), json!(spec.resp_type.as_str()));
+    }
     params.insert("apiKey".into(), json!(inner.api_key.as_ref()));
     params.insert("timestamp".into(), json!(now_ms()));
     params.insert("recvWindow".into(), json!(inner.recv_window));
@@ -738,7 +761,7 @@ impl TpSlManager {
         match tp_res {
             Ok(order) => {
                 result.tp_ok = true;
-                debug!(symbol, order_id = order.order_id, "TP accepted");
+                debug!(symbol, algo_id = order.order_id, "TP accepted");
             }
             Err(e) => {
                 let message = e.to_string();
@@ -749,7 +772,7 @@ impl TpSlManager {
         match sl_res {
             Ok(order) => {
                 result.sl_ok = true;
-                debug!(symbol, order_id = order.order_id, "SL accepted");
+                debug!(symbol, algo_id = order.order_id, "SL accepted");
             }
             Err(e) => {
                 let message = e.to_string();
@@ -822,6 +845,9 @@ mod tests {
         assert_eq!(sl.kind, OrderKind::Stop);
         assert_eq!(sl.price.as_deref(), Some("49850"));
         assert_eq!(sl.stop_price.as_deref(), Some("49900"));
+        assert_eq!(market.kind.api_method(), "order.place");
+        assert_eq!(tp.kind.api_method(), "algoOrder.place");
+        assert_eq!(sl.kind.api_method(), "algoOrder.place");
     }
 
     #[test]
@@ -855,5 +881,40 @@ mod tests {
         let signature = params.get("signature").unwrap().as_str().unwrap().to_string();
         assert_eq!(signature, sign("SECRET", &params));
         assert_eq!(signature.len(), 64);
+    }
+
+    #[test]
+    fn conditional_order_params_use_algo_api_fields() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let inner = Inner {
+            api_key: "KEY".into(),
+            api_secret: "SECRET".into(),
+            url: String::new(),
+            tx,
+            pending: DashMap::new(),
+            connected: AtomicBool::new(false),
+            next_id: AtomicU64::new(1),
+            order_timeout: Duration::from_secs(1),
+            recv_window: 5000,
+            requests_sent: AtomicU64::new(0),
+            responses_seen: AtomicU64::new(0),
+        };
+        let spec = OrderSpec::stop(
+            "BTCUSDT",
+            Side::Sell,
+            "0.01".into(),
+            "49900".into(),
+            "49850".into(),
+        );
+        let params = build_params(&inner, &spec);
+
+        assert_eq!(params.get("algoType").and_then(Value::as_str), Some("CONDITIONAL"));
+        assert_eq!(params.get("type").and_then(Value::as_str), Some("STOP"));
+        assert_eq!(params.get("triggerPrice").and_then(Value::as_str), Some("49900"));
+        assert_eq!(params.get("price").and_then(Value::as_str), Some("49850"));
+        assert!(params.get("stopPrice").is_none());
+        assert!(params.get("newOrderRespType").is_none());
+        let signature = params.get("signature").and_then(Value::as_str).unwrap();
+        assert_eq!(signature, sign("SECRET", &params));
     }
 }

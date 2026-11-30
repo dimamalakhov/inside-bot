@@ -18,8 +18,9 @@ use crate::config::Config;
 use crate::dedup::Deduplicator;
 use crate::exchange_info::ExchangeInfoCache;
 use crate::math::{
-    adjust_quantity_down, calculate_notional, format_quantity, price_scaled_to_f64,
-    price_to_scaled, quantity_from_notional, scaled_to_f64, validate_order,
+    adjust_quantity_for_filters, calculate_notional, format_quantity, notional_for_quantity,
+    price_scaled_to_f64, price_to_scaled, quantity_from_notional, scaled_to_f64,
+    validate_order,
 };
 use crate::metrics::Metrics;
 use crate::signal::{self, ParsedSignal};
@@ -199,14 +200,15 @@ impl TradeExecutor {
 
         let leverage = ticker.leverage.max(1);
         let notional = calculate_notional(balance, self.cfg.trade_allocation_bps, leverage);
-        let qty = adjust_quantity_down(quantity_from_notional(notional, price), filters.step_size);
+        let qty = adjust_quantity_for_filters(quantity_from_notional(notional, price), &filters);
+        let actual_notional = notional_for_quantity(qty, price);
 
-        if !validate_order(notional, qty, &filters) {
+        if !validate_order(actual_notional, qty, &filters) {
             Metrics::inc(&self.metrics.below_min);
             debug!(
                 account = %account.name,
                 symbol = %symbol,
-                notional_usdt = scaled_to_f64(notional),
+                notional_usdt = scaled_to_f64(actual_notional),
                 qty = %format_quantity(qty, &filters),
                 min_notional_usdt = scaled_to_f64(filters.min_notional),
                 "order below exchange minimums, skipped"
@@ -224,7 +226,7 @@ impl TradeExecutor {
                 side = %side,
                 qty = %quantity,
                 price = price_scaled_to_f64(price),
-                notional_usdt = scaled_to_f64(notional),
+                notional_usdt = scaled_to_f64(actual_notional),
                 leverage,
                 "[dry-run] market order suppressed"
             );

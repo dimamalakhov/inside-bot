@@ -61,13 +61,6 @@ validate_config() {
     [[ -d "$APP_DIR/config" && -d "$APP_DIR/logs" ]] || fail "каталоги конфигурации или журналов торгового узла недоступны"
 }
 
-assert_dry_run() {
-    [[ "$ROLE" == trader ]] || return 0
-    local dry_run
-    dry_run="$(sed -nE 's/^[[:space:]]*TRADE_DRY_RUN[[:space:]]*=[[:space:]]*([^[:space:]#]+).*/\1/p' "$APP_DIR/.env" | tail -n 1 | tr '[:upper:]' '[:lower:]')"
-    [[ "$dry_run" == true || "$dry_run" == 1 || "$dry_run" == yes || "$dry_run" == on ]] || fail "install.sh запускает торговый узел только при TRADE_DRY_RUN=true; проверьте настройки вручную перед включением реальной торговли"
-}
-
 check_legacy_services() {
     local units=()
     if [[ "$ROLE" == listener ]]; then

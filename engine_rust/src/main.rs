@@ -224,22 +224,22 @@ fn init_tracing() {
 
 fn print_help() {
     println!(
-        "rust_trader - Binance Futures signal executor\n\n\
-         USAGE:\n    rust_trader [--selftest]\n\n\
-         OPTIONS:\n    \
-         --selftest   run offline sanity checks and exit\n    \
-         --help       show this message\n\n\
-         ENVIRONMENT (see .env):\n    \
-         REDIS_HOST / REDIS_PORT / REDIS_DB or REDIS_URL\n    \
-         REDIS_QUEUE (default trade_queue), REDIS_TICKERS_HASH (futures_tickers)\n    \
-         BALANCE_KEY_PREFIX (balance:) or REDIS_BALANCES_HASH (futures_balances)\n    \
-         TRADE_ALLOCATION (0.3) or TRADE_ALLOCATION_BPS (3000)\n    \
-         TP_PERCENT (0.3) / SL_PERCENT (0.3) or *_BPS variants\n    \
+        "rust_trader — исполнитель сигналов Binance Futures\n\n\
+         ИСПОЛЬЗОВАНИЕ:\n    rust_trader [--selftest]\n\n\
+         ПАРАМЕТРЫ:\n    \
+         --selftest   выполнить автономную проверку и завершить работу\n    \
+         --help       показать эту справку\n\n\
+         ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ (см. .env):\n    \
+         REDIS_HOST / REDIS_PORT / REDIS_DB или REDIS_URL\n    \
+         REDIS_QUEUE (trade_queue), REDIS_TICKERS_HASH (futures_tickers)\n    \
+         BALANCE_KEY_PREFIX (balance:) или REDIS_BALANCES_HASH (futures_balances)\n    \
+         TRADE_ALLOCATION (0.3) или TRADE_ALLOCATION_BPS (3000)\n    \
+         TP_PERCENT (0.3) / SL_PERCENT (0.3) или варианты *_BPS\n    \
          SL_LIMIT_SLIPPAGE_PERCENT / SL_LIMIT_SLIPPAGE_BPS\n    \
-         BINANCE_TESTNET (false), BINANCE_WS_API_URL, BINANCE_REST_URL\n    \
-         TRADE_DRY_RUN (false), BRIDGE_PORT (5005), BRIDGE_FORWARD_REDIS (false)\n    \
-         DEDUP: DUPLICATE_SIGNAL_LOCK_SEC (60), REDIS_DEDUP (true)\n    \
-         RUST_LOG (info)"
+         Адреса Binance API Production зафиксированы в приложении\n    \
+         TRADE_DRY_RUN (true), BRIDGE_PORT (5005), BRIDGE_FORWARD_REDIS (false)\n    \
+         Дедупликация: DUPLICATE_SIGNAL_LOCK_SEC (60), REDIS_DEDUP (true)\n    \
+         Уровень журнала Rust: RUST_LOG (info)"
     );
 }
 

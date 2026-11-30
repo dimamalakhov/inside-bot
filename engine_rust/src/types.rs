@@ -101,6 +101,15 @@ pub enum Filter {
         #[serde(rename = "stepSize", default)]
         step_size: String,
     },
+    #[serde(rename = "MARKET_LOT_SIZE")]
+    MarketLotSize {
+        #[serde(rename = "minQty", default)]
+        min_qty: String,
+        #[serde(rename = "maxQty", default)]
+        max_qty: String,
+        #[serde(rename = "stepSize", default)]
+        step_size: String,
+    },
     #[serde(rename = "PRICE_FILTER")]
     PriceFilter {
         #[serde(rename = "minPrice", default)]
@@ -132,11 +141,18 @@ pub struct SymbolFilters {
     pub step_size: u64,
     /// `minQty * 1e8`
     pub min_qty: u64,
+    /// `maxQty * 1e8`; `u64::MAX` means no effective upper bound.
+    pub max_qty: u64,
+    /// MARKET_LOT_SIZE filter, converted to the same fixed-point scale.
+    pub market_step_size: u64,
+    pub market_min_qty: u64,
+    /// `maxQty * 1e8`; `u64::MAX` means no effective upper bound.
+    pub market_max_qty: u64,
     /// `tickSize * 1e8`
     pub tick_size: u64,
     /// `MIN_NOTIONAL * 1e8` (USDT)
     pub min_notional: u64,
-    /// Decimals to print for quantity (derived from `step_size`)
+    /// Decimals needed to print quantities valid under both lot-size filters.
     pub qty_decimals: u8,
     /// Decimals to print for price (derived from `tick_size`)
     pub price_decimals: u8,
@@ -194,12 +210,16 @@ impl SymbolFilters {
 
     /// Builds filters from an exchangeInfo entry.
     ///
-    /// Returns `None` only when the symbol cannot be traded safely at all
-    /// (no positive `stepSize`/`tickSize`). A missing `MIN_NOTIONAL` falls back
-    /// to a conservative 5 USDT, matching Binance's default for linear futures.
+    /// Returns `None` when the symbol filters are missing or incompatible. A
+    /// missing `MIN_NOTIONAL` falls back to 5 USDT, matching Binance's default
+    /// for linear futures.
     pub fn from_symbol_info(info: &SymbolInfo) -> Option<Self> {
         let mut step_size = 0u64;
         let mut min_qty = 0u64;
+        let mut max_qty = 0u64;
+        let mut market_step_size = 0u64;
+        let mut market_min_qty = 0u64;
+        let mut market_max_qty = 0u64;
         let mut tick_size = 0u64;
         let mut min_notional = 0u64;
 
@@ -208,10 +228,20 @@ impl SymbolFilters {
                 Filter::LotSize {
                     step_size: s,
                     min_qty: m,
-                    ..
+                    max_qty: max,
                 } => {
                     step_size = Self::parse_scaled(s, Self::SCALE_DECIMALS);
                     min_qty = Self::parse_scaled(m, Self::SCALE_DECIMALS);
+                    max_qty = Self::parse_scaled(max, Self::SCALE_DECIMALS);
+                }
+                Filter::MarketLotSize {
+                    step_size: s,
+                    min_qty: m,
+                    max_qty: max,
+                } => {
+                    market_step_size = Self::parse_scaled(s, Self::SCALE_DECIMALS);
+                    market_min_qty = Self::parse_scaled(m, Self::SCALE_DECIMALS);
+                    market_max_qty = Self::parse_scaled(max, Self::SCALE_DECIMALS);
                 }
                 Filter::PriceFilter { tick_size: t, .. } => {
                     tick_size = Self::parse_scaled(t, Self::SCALE_DECIMALS);
@@ -229,19 +259,56 @@ impl SymbolFilters {
         if step_size == 0 || tick_size == 0 {
             return None;
         }
+        // Some symbols omit MARKET_LOT_SIZE or return a disabled zero step.
+        // In that case the regular quantity rule is the applicable fallback.
+        if market_step_size == 0 {
+            market_step_size = step_size;
+            market_min_qty = min_qty;
+            market_max_qty = max_qty;
+        }
+        if market_max_qty == 0 {
+            market_max_qty = u64::MAX;
+        }
+        if max_qty == 0 {
+            max_qty = u64::MAX;
+        }
+
+        let common_divisor = gcd(step_size, market_step_size);
+        if min_qty.abs_diff(market_min_qty) % common_divisor != 0 {
+            // There is no quantity that satisfies both order filters.
+            return None;
+        }
         if min_notional == 0 {
             min_notional = 5 * Self::SCALE;
         }
 
+        let qty_decimals = decimals_of(step_size)
+            .max(decimals_of(market_step_size))
+            .max(decimals_of(min_qty))
+            .max(decimals_of(market_min_qty));
+
         Some(Self {
             step_size,
             min_qty,
+            max_qty,
+            market_step_size,
+            market_min_qty,
+            market_max_qty,
             tick_size,
             min_notional,
-            qty_decimals: decimals_of(step_size),
+            qty_decimals,
             price_decimals: decimals_of(tick_size),
         })
     }
+}
+
+fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let remainder = a % b;
+        a = b;
+        b = remainder;
+    }
+    a
 }
 
 /// `10^n` for `n <= 19`, saturating instead of overflowing.
@@ -271,17 +338,18 @@ fn decimals_of(scaled: u64) -> u8 {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct OrderResponse {
-    #[serde(rename = "orderId", default)]
+    // Conditional Futures orders use the algo API's alternate response fields.
+    #[serde(rename = "orderId", alias = "algoId", default)]
     pub order_id: u64,
     #[serde(default)]
     pub symbol: String,
     #[serde(default)]
     pub side: String,
-    #[serde(rename = "type", default)]
+    #[serde(rename = "type", alias = "orderType", default)]
     pub order_type: String,
-    #[serde(default)]
+    #[serde(alias = "algoStatus", default)]
     pub status: String,
-    #[serde(rename = "origQty", default)]
+    #[serde(rename = "origQty", alias = "quantity", default)]
     pub orig_qty: String,
     #[serde(rename = "executedQty", default)]
     pub executed_qty: String,
@@ -293,7 +361,7 @@ pub struct OrderResponse {
     pub time_in_force: String,
     #[serde(rename = "reduceOnly", default)]
     pub reduce_only: bool,
-    #[serde(rename = "clientOrderId", default)]
+    #[serde(rename = "clientOrderId", alias = "clientAlgoId", default)]
     pub client_order_id: String,
 }
 
@@ -521,6 +589,22 @@ mod tests {
         let (price, qty) = resp.fill().unwrap();
         assert_eq!(price, 50_000 * 100_000_000);
         assert_eq!(qty, 6_000_000);
+    }
+
+    #[test]
+    fn parses_binance_algo_order_response_fields() {
+        let response: OrderResponse = serde_json::from_str(
+            r#"{"algoId":3000000000003505,"clientAlgoId":"algo-client-id","algoType":"CONDITIONAL","orderType":"TAKE_PROFIT","symbol":"BTCUSDT","side":"SELL","timeInForce":"GTC","quantity":"0.01","algoStatus":"NEW","triggerPrice":"50100","price":"50100","reduceOnly":true}"#,
+        )
+        .unwrap();
+
+        assert_eq!(response.order_id, 3_000_000_000_003_505);
+        assert_eq!(response.client_order_id, "algo-client-id");
+        assert_eq!(response.order_type, "TAKE_PROFIT");
+        assert_eq!(response.status, "NEW");
+        assert_eq!(response.orig_qty, "0.01");
+        assert!(response.reduce_only);
+        assert!(response.fill().is_none());
     }
 
     /// The exact shape `price_streamer.py` writes into `futures_tickers`.

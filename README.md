@@ -75,8 +75,8 @@ Listener трижды отправляет исходный текст сооб�
    nano config/api_keys.json
    ```
 
-2. Заполните JSON существующими ключами Binance Futures для торговых групп `founders`, `friends`, `clients` и добавьте аккаунт `support` для стримера цен. Храните файл конфигурации в секрете: он подключается в контейнер только для чтения и исключён из образов и Git. Если файла нет, установщик создаст шаблон, но остановится, пока в нём остаются примеры ключей.
-3. Выполните `sudo bash deploy/install.sh` и выберите `trader`. Установщик требует `TRADE_DRY_RUN=true`, соберёт Python/Rust-образ в несколько этапов, проверит Compose и JSON с ключами и запустит Redis, оба стримера и Rust. Сервис настройки аккаунта автоматически не запускается. В режиме dry-run Rust не отправляет торговые ордера.
+2. Заполните JSON рабочими Binance Futures API-ключами для торговых групп `founders`, `friends`, `clients` и аккаунтом `support` для стримера цен. Торговые аккаунты должны быть в режиме позиции One-way; код не переключает режим позиции. Храните файл конфигурации в секрете: он подключается в контейнер только для чтения и исключён из образов и Git. Если файла нет, установщик создаст шаблон, но остановится, пока в нём остаются примеры ключей.
+3. В `.env` задайте `TRADE_DRY_RUN`. Оставьте `true`, чтобы сначала проверить развёртывание без ордеров; для запуска сразу в реальном режиме явно задайте `false`. Затем выполните `sudo bash deploy/install.sh` и выберите `trader`. Установщик соберёт Python/Rust-образ в несколько этапов, проверит Compose и структуру JSON с ключами и запустит Redis, оба стримера и Rust. Сервис настройки аккаунта автоматически не запускается.
 4. Проверьте состояние и журналы:
 
    ```bash
@@ -97,7 +97,7 @@ Rust принимает UDP на `0.0.0.0:<BRIDGE_PORT>` внутри конте
 
 ### Безопасность торговли
 
-В шаблоне указано `TRADE_DRY_RUN=true`, и это обязательное условие первой установки. Rust подключается к Binance и читает рыночные данные и аккаунты, но не отправляет ордера. Python-стримеры цен и балансов используют рабочие адреса Binance и заданные ключи. Python-скрипт `reset_account_config.py` не учитывает режим dry-run Rust, поэтому автоматически не запускается. Перед включением реальной торговли вручную проверьте права API-ключей, файл аккаунтов, объёмы, маршрутизацию сигналов, работу Binance и журналы. Затем отдельно измените `TRADE_DRY_RUN=false` в `.env` и перезапустите `rust-trader`. Установщик откажется запускать торговый узел в реальном режиме.
+Шаблон задаёт `TRADE_DRY_RUN=true`, поэтому обычное первое развёртывание не отправляет ордера. Binance REST и WebSocket API в Rust закреплены за Production; Python-стримеры также работают с Production. Если заранее задать `TRADE_DRY_RUN=false`, установщик запустит Rust сразу в реальном режиме. Перед этим проверьте права и ограничения API-ключей, One-way mode у торговых аккаунтов, файл аккаунтов, объёмы, маршрутизацию сигналов и журналы. Python-скрипт `reset_account_config.py` не учитывает `TRADE_DRY_RUN`, поэтому он не запускается автоматически и отдельно меняет плечо и режим маржи.
 
 ## Команды Docker и обслуживание
 
@@ -122,18 +122,18 @@ sudo bash deploy/backup.sh trader
 tar -xzf backups/trader-<метка-времени>.tar.gz -C .
 sudo docker volume create inside-bot-trader-redis-data
 sudo docker run --rm -v inside-bot-trader-redis-data:/data -v "$PWD/backups:/backup:ro" alpine \
-  sh -c 'cp /backup/trader-<метка-времени>-redis.rdb /data/dump.rdb && chown 999:999 /data/dump.rdb'
+  sh -c 'rm -rf /data/appendonlydir /data/appendonly.aof /data/dump.rdb && cp /backup/trader-<метка-времени>-redis.rdb /data/dump.rdb && chown 999:999 /data/dump.rdb'
 sudo bash deploy/start.sh trader
 ```
 
-Для Redis узла Listener используется том `inside-bot-listener-redis-data`. Не восстанавливайте сессию Listener, пока запущен процесс, использующий эту сессию.
+Восстановление заменяет данные Redis и удаляет старый AOF: Redis при включённом AOF загружает его приоритетно перед `dump.rdb`. Перед восстановлением остановите все сервисы узла и сохраните текущий том, если его данные ещё могут понадобиться. Для Listener замените имя тома на `inside-bot-listener-redis-data`, а имя RDB-файла — на резервную копию с префиксом `listener`. Не восстанавливайте сессию Listener, пока запущен процесс, использующий эту сессию.
 
 ## Переменные окружения
 
 Шаблоны ролей описывают переменные приложения. Установщик копирует шаблон, только если `.env` ещё не существует, и не перезаписывает сохранённые настройки.
 
 - Listener: `PYROGRAM_API_ID`, `PYROGRAM_API_HASH`, `PYROGRAM_TARGET_CHAT`, `REDIS_HOST`, `REDIS_PORT`, `REDIS_QUEUE`, `BRIDGE_HOST`, `BRIDGE_PORT`.
-- Trader: `REDIS_HOST`, `REDIS_PORT`, `REDIS_DB`, `REDIS_QUEUE`, `REDIS_TICKERS_HASH`, `REDIS_BALANCES_HASH`, `BALANCE_KEY_PREFIX`, `REDIS_DEDUP`, `DUPLICATE_SIGNAL_LOCK_SEC`, `TRADE_DRY_RUN`, `TRADE_MODE`, `BINANCE_TESTNET`, адреса Rust Binance API при необходимости, `API_KEYS_FILE`, `RECV_WINDOW_MS`, `ORDER_TIMEOUT_MS`, `TRADE_ALLOCATION`, `TP_PERCENT`, `SL_PERCENT`, `SL_LIMIT_SLIPPAGE_PERCENT`, варианты `*_BPS`, `BRIDGE_PORT`, `BRIDGE_FORWARD_REDIS`, `RUST_LOG` и параметры настройки кэша Rust. Комментарии в шаблоне содержат значения по умолчанию и пояснения.
+- Trader: `REDIS_HOST`, `REDIS_PORT`, `REDIS_DB`, `REDIS_QUEUE`, `REDIS_TICKERS_HASH`, `REDIS_BALANCES_HASH`, `BALANCE_KEY_PREFIX`, `REDIS_DEDUP`, `DUPLICATE_SIGNAL_LOCK_SEC`, `TRADE_DRY_RUN`, `API_KEYS_FILE`, `RECV_WINDOW_MS`, `ORDER_TIMEOUT_MS`, `TRADE_ALLOCATION`, `TP_PERCENT`, `SL_PERCENT`, `SL_LIMIT_SLIPPAGE_PERCENT`, варианты `*_BPS`, `BRIDGE_PORT`, `BRIDGE_FORWARD_REDIS`, `RUST_LOG` и параметры настройки кэша Rust. Binance API-адреса закреплены за Production; комментарии в шаблоне содержат значения по умолчанию и пояснения.
 
 В этом проекте Binance-ключи не задаются переменными окружения: приложение читает их из `config/api_keys.json`. Этот файл нужно заполнить отдельно. Не добавляйте секреты в примеры и не коммитьте локальную конфигурацию.
 
