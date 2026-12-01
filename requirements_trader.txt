@@ -1,3 +1,4 @@
 ccxt
 redis
 python-dotenv
+python-binance

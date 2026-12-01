@@ -28,7 +28,7 @@ log, log_listener = setup_logger(
 
 load_dotenv(BASE_DIR / ".env")
 
-REDIS_HOST = os.getenv("REDIS_HOST", "localhost")
+REDIS_HOST = os.getenv("REDIS_HOST", "redis")
 REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
 REDIS_DB = int(os.getenv("REDIS_DB", "0"))
 CONFIG_FILE = Path("./config/api_keys.json")

@@ -16,6 +16,7 @@ mod exchange_info;
 mod executor;
 mod math;
 mod metrics;
+mod queue;
 mod selftest;
 mod signal;
 mod types;
@@ -140,14 +141,24 @@ async fn main() -> Result<()> {
     )
     .await?;
 
-    // ---- UDP signal input (listener in Germany -> executor in Japan) ----
+    // ---- signal queue and UDP input -------------------------------------
     let (signal_tx, mut signal_rx) = mpsc::channel::<String>(SIGNAL_CHANNEL_CAPACITY);
     {
+        let queue_tx = signal_tx.clone();
+        let redis_url = cfg.redis_url.clone();
+        let queue_name = cfg.queue_name.clone();
+        let queue_shutdown = shutdown_rx.clone();
+        tokio::spawn(async move {
+            queue::run(redis_url, queue_name, queue_tx, queue_shutdown).await;
+        });
+    }
+    {
         let bridge_port = cfg.bridge_port;
-        let bridge_tx = signal_tx.clone();
+        let redis_url = cfg.redis_url.clone();
+        let queue_name = cfg.queue_name.clone();
         let bridge_shutdown = shutdown_rx.clone();
         tokio::spawn(async move {
-            if let Err(e) = bridge::run(bridge_port, bridge_tx, bridge_shutdown).await {
+            if let Err(e) = bridge::run(bridge_port, redis_url, queue_name, bridge_shutdown).await {
                 error!(error = %e, "UDP bridge stopped - signal input unavailable");
             }
         });

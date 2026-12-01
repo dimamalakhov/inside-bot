@@ -39,6 +39,7 @@ pub struct Config {
     pub balances_hash: String,
     pub balance_key_prefix: String,
     pub duplicate_signal_lock_sec: u64,
+    pub queue_name: String,
 
     // ---- Binance ---------------------------------------------------------
     pub ws_api_url: String,
@@ -69,7 +70,8 @@ impl Config {
             tickers_hash: "futures_tickers".to_string(),
             balances_hash: "futures_balances".to_string(),
             balance_key_prefix: "balance:".to_string(),
-            duplicate_signal_lock_sec: 60,
+            duplicate_signal_lock_sec: 7 * 24 * 60 * 60,
+            queue_name: "trade_queue".to_string(),
 
             ws_api_url: PRODUCTION_BINANCE_WS_API_URL.to_string(),
             rest_base_url: PRODUCTION_BINANCE_REST_API_URL.to_string(),
@@ -94,11 +96,12 @@ impl Config {
     pub fn summary(&self) -> String {
         format!(
             "binance=production allocation={}bps tp={}bps sl={}bps | \
-             redis={} tickers={} balances={} prefix={}* | ws={} | bridge_udp={}",
+             redis={} queue={} tickers={} balances={} prefix={}* | ws={} | bridge_udp={}",
             self.trade_allocation_bps,
             self.tp_bps,
             self.sl_bps,
             self.redis_url,
+            self.queue_name,
             self.tickers_hash,
             self.balances_hash,
             self.balance_key_prefix,
@@ -123,7 +126,8 @@ mod tests {
             tickers_hash: "futures_tickers".into(),
             balances_hash: "futures_balances".into(),
             balance_key_prefix: "balance:".into(),
-            duplicate_signal_lock_sec: 60,
+            duplicate_signal_lock_sec: 7 * 24 * 60 * 60,
+            queue_name: "trade_queue".into(),
             ws_api_url: PRODUCTION_BINANCE_WS_API_URL.into(),
             rest_base_url: PRODUCTION_BINANCE_REST_API_URL.into(),
             recv_window_ms: 5_000,

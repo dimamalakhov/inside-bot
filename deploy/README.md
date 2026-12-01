@@ -18,9 +18,9 @@ nano config/api_keys.json
 sudo bash deploy/install.sh
 ```
 
-В `.env.listener.example` заполните Telegram API ID/hash, ID канала и частный/VPN IP узла в Японии. В `.env.trader.example` заполните долю баланса, TP и SL. Binance ключи вводятся в `config/api_keys.json`. При запросе установщика выберите роль сервера. Если на Германии нет файла `sessions/listener_*.session`, установщик запустит создание Pyrogram-сессии.
+В `.env.listener.example` заполните Telegram API ID/hash, ID канала и частный/VPN IP узла в Японии. В `.env.trader.example` заполните долю баланса, TP и SL. Binance ключи вводятся в `config/api_keys.json`. При запросе установщика выберите роль сервера. Если на Германии нет файла `sessions/listener_*.session`, установщик запустит создание Pyrogram-сессии. Listener использует внутренний Redis для атомарной очереди сессий; Executor — отдельный Redis для входящей UDP-очереди и рыночного кэша.
 
-Торговый Executor сразу отправляет реальные ордера после запуска. Обязательно заполните все ключи до установки роли `trader`.
+Executor ждёт заполнения рыночного кэша и успешного обновления плеча/режима маржи, прежде чем начинать принимать сигналы для торговли. После первого прохода `account-configurator` повторяет настройку каждые 6 часов. Binance может отклонить смену режима маржи при открытых ордерах или позиции; максимальное плечо зависит от символа. Обязательно заполните все ключи до установки роли `trader`.
 
 ## Команды
 
@@ -30,15 +30,15 @@ sudo bash deploy/install.sh
 |---|---|
 | `sudo bash deploy/install.sh` | Установить Docker, собрать и запустить выбранную роль. |
 | `bash deploy/check-config.sh trader` | Проверить наличие настроек и ключей до запуска. |
-| `bash deploy/status.sh trader` | Показать состояние контейнеров и проверить Redis Executor. |
+| `bash deploy/status.sh trader` | Показать состояние контейнеров и проверить локальный Redis. |
 | `bash deploy/logs.sh trader` | Показать журналы узла. |
 | `sudo bash deploy/restart.sh trader` | Перезапустить роль. |
 | `sudo bash deploy/stop.sh trader` | Остановить контейнеры, сохранив данные. |
 | `sudo bash deploy/start.sh trader` | Запустить остановленные контейнеры. |
 | `sudo bash deploy/update.sh trader` | Получить и применить обновления репозитория. |
-| `sudo bash deploy/backup.sh trader` | Сохранить настройки, Binance ключи, журналы и снимок Redis. |
+| `sudo bash deploy/backup.sh trader` | Сохранить настройки, Binance ключи, журналы и снимок Redis/очереди. |
 
-Для Германии команда резервного копирования сохраняет `.env`, Telegram-сессии и журналы. Эти архивы содержат секреты; ограничьте доступ и храните их в защищённом месте.
+Для Германии команда резервного копирования сохраняет `.env`, Telegram-сессии, журналы и снимок Redis/очереди. Архивы обеих ролей содержат секреты и сигналы; ограничьте доступ и храните их в защищённом месте.
 
 ## Переход со старых служб systemd
 
@@ -46,4 +46,4 @@ sudo bash deploy/install.sh
 
 ## Сеть
 
-На узле в Японии откройте входящий UDP/5005 только для IP Listener или его Security Group. Внутренний Redis доступен только контейнерам Executor и не публикуется в интернет. Подробные правила приведены в [`AWS_FIREWALL.md`](AWS_FIREWALL.md).
+На узле в Японии откройте входящий UDP/5005 только для IP Listener или его Security Group. Redis на обоих узлах доступен только контейнерам своей Docker-сети и не публикуется в интернет. Подробные правила приведены в [`AWS_FIREWALL.md`](AWS_FIREWALL.md).

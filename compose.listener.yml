@@ -1,4 +1,24 @@
 services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    restart: unless-stopped
+    volumes:
+      - listener_redis_data:/data
+    networks: [inside]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   listener:
     build:
       context: .
@@ -8,10 +28,19 @@ services:
     restart: unless-stopped
     user: "${APP_UID:-10001}:${APP_GID:-10001}"
     env_file: [.env]
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_DB: "0"
+      REDIS_SIGNAL_QUEUE: trade_queue
+    depends_on:
+      redis:
+        condition: service_healthy
     volumes:
       - ./sessions:/app/sessions
       - ./logs:/app/logs
       - ./.env:/app/.env:ro
+    networks: [inside]
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
     logging:
@@ -19,3 +48,11 @@ services:
       options:
         max-size: "10m"
         max-file: "5"
+
+networks:
+  inside:
+    driver: bridge
+
+volumes:
+  listener_redis_data:
+    name: inside-bot-listener-redis-data

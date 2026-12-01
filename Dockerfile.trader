@@ -27,6 +27,7 @@ WORKDIR /app
 COPY --from=python-dependencies /opt/venv /opt/venv
 COPY --from=rust-build /src/engine_rust/target/release/rust_trader /usr/local/bin/rust_trader
 COPY --chown=app:app price_streamer.py balance_streamer.py ./
+COPY --chown=app:app reset_account_config.py ./
 COPY --chown=app:app utils ./utils
 COPY --chown=app:app deploy/validate_api_keys.py ./deploy/validate_api_keys.py
 USER app

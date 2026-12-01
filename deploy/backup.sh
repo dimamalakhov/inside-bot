@@ -24,12 +24,8 @@ tar -czf "$archive" -C "$APP_DIR" "${paths[@]}"
 chmod 600 "$archive"
 restore_listener
 trap - EXIT
-if [[ "$ROLE" == trader ]]; then
-    compose exec -T redis redis-cli SAVE
-    redis_backup="$backup_root/${ROLE}-${stamp}-redis.rdb"
-    compose cp redis:/data/dump.rdb "$redis_backup"
-    chmod 600 "$redis_backup"
-    info "резервная копия создана: $archive и $redis_backup (файлы содержат секреты; храните их в защищённом месте)"
-else
-    info "резервная копия создана: $archive (содержит Telegram-сессии; храните её в защищённом месте)"
-fi
+compose exec -T redis redis-cli SAVE
+redis_backup="$backup_root/${ROLE}-${stamp}-redis.rdb"
+compose cp redis:/data/dump.rdb "$redis_backup"
+chmod 600 "$redis_backup"
+info "резервная копия создана: $archive и $redis_backup (архив содержит секреты и очередь сигналов; храните его в защищённом месте)"

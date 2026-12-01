@@ -22,7 +22,7 @@ RUN apt-get update \
     && chown -R app:app /app
 WORKDIR /app
 COPY --from=dependencies /opt/venv /opt/venv
-COPY --chown=app:app telegram_listener.py generate_session.py ./
+COPY --chown=app:app telegram_listener.py bridge_client.py generate_session.py ./
 COPY --chown=app:app utils ./utils
 USER app
 CMD ["python", "telegram_listener.py"]

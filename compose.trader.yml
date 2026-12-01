@@ -66,6 +66,34 @@ services:
     cap_drop: ["ALL"]
     logging: *app_logging
 
+  account-configurator:
+    image: inside-bot-trader:local
+    command: ["python", "reset_account_config.py"]
+    init: true
+    restart: unless-stopped
+    user: "${APP_UID:-10001}:${APP_GID:-10001}"
+    env_file: [.env]
+    environment: {REDIS_HOST: redis, REDIS_PORT: "6379", REDIS_DB: "0", REDIS_TICKERS_HASH: futures_tickers}
+    depends_on:
+      redis:
+        condition: service_healthy
+      price-streamer:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "from pathlib import Path; raise SystemExit(0 if Path('/tmp/account-config-ready').is_file() else 1)"]
+      interval: 10s
+      timeout: 3s
+      retries: 120
+      start_period: 30s
+    volumes:
+      - ./config/api_keys.json:/app/config/api_keys.json:ro
+      - ./.env:/app/.env:ro
+      - ./logs:/logs
+    networks: [inside]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    logging: *app_logging
+
   rust-trader:
     image: inside-bot-trader:local
     command: ["/usr/local/bin/rust_trader"]
@@ -80,6 +108,8 @@ services:
     environment: {REDIS_HOST: redis}
     depends_on:
       redis:
+        condition: service_healthy
+      account-configurator:
         condition: service_healthy
     volumes:
       - ./config/api_keys.json:/app/config/api_keys.json:ro

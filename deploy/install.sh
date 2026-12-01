@@ -71,14 +71,20 @@ fi
 
 validate_config
 compose up -d
+if [[ "$ROLE" == trader ]]; then
+    info "Ожидается первичная настройка плеча и маржи; Executor начнёт работу после её успешного завершения."
+fi
 
-for attempt in $(seq 1 30); do
+for attempt in $(seq 1 900); do
     if [[ "$ROLE" == listener ]]; then
-        if compose ps --status running --services | grep -qx listener; then break; fi
+        if compose ps --status running --services | grep -qx listener \
+            && compose exec -T redis redis-cli ping | grep -qx PONG; then break; fi
     else
-        if compose ps --status running --services | grep -qx rust-trader && compose exec -T redis redis-cli ping | grep -qx PONG; then break; fi
+        if compose ps --status running --services | grep -qx rust-trader \
+            && compose ps --status running --services | grep -qx account-configurator \
+            && compose exec -T redis redis-cli ping | grep -qx PONG; then break; fi
     fi
-    [[ "$attempt" -lt 30 ]] || fail "контейнеры не перешли в состояние запуска; проверьте журналы командой deploy/logs.sh $ROLE"
+    [[ "$attempt" -lt 900 ]] || fail "контейнеры не перешли в состояние запуска за 30 минут; проверьте журналы командой deploy/logs.sh $ROLE"
     sleep 2
 done
 compose ps
