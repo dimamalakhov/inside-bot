@@ -41,6 +41,7 @@ use crate::types::{OrderResponse, OrderStatus, Side, SymbolFilters, TpSlParams};
 
 type HmacSha256 = Hmac<Sha256>;
 const PING_INTERVAL: Duration = Duration::from_secs(15);
+const STOP_LIMIT_SLIPPAGE_BPS: u64 = 50;
 
 // ---------------------------------------------------------------------------
 // Order description
@@ -728,7 +729,7 @@ impl TpSlManager {
             entry_side == Side::Sell,
         );
         let sl_limit = adjust_price(
-            stop_limit_price(sl_trigger, self.params.sl_limit_slippage_bps, entry_side),
+            stop_limit_price(sl_trigger, STOP_LIMIT_SLIPPAGE_BPS, entry_side),
             filters.tick_size,
             entry_side == Side::Sell,
         );

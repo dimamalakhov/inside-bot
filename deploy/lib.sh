@@ -14,7 +14,7 @@ resolve_role() {
     if [[ -z "$requested" && -f "$APP_DIR/.env" ]]; then
         if grep -Eq '^[[:space:]]*PYROGRAM_API_ID[[:space:]]*=' "$APP_DIR/.env"; then
             requested=listener
-        elif grep -Eq '^[[:space:]]*TRADE_DRY_RUN[[:space:]]*=' "$APP_DIR/.env"; then
+        elif grep -Eq '^[[:space:]]*TRADE_ALLOCATION_PERCENT[[:space:]]*=' "$APP_DIR/.env"; then
             requested=trader
         fi
     fi
@@ -45,13 +45,13 @@ require_env_value() {
 validate_config() {
     [[ -f "$APP_DIR/.env" ]] || fail "не найден $APP_DIR/.env; скопируйте .env.$ROLE.example и заполните его"
     if [[ "$ROLE" == listener ]]; then
-        for name in PYROGRAM_API_ID PYROGRAM_API_HASH PYROGRAM_TARGET_CHAT REDIS_HOST REDIS_PORT REDIS_QUEUE BRIDGE_HOST BRIDGE_PORT; do
+        for name in PYROGRAM_API_ID PYROGRAM_API_HASH PYROGRAM_TARGET_CHAT BRIDGE_HOST; do
             require_env_value "$name"
         done
         return
     fi
 
-    for name in REDIS_HOST REDIS_PORT REDIS_QUEUE REDIS_TICKERS_HASH TRADE_DRY_RUN; do
+    for name in TRADE_ALLOCATION_PERCENT TP_PERCENT SL_PERCENT; do
         require_env_value "$name"
     done
     [[ -f "$APP_DIR/config/api_keys.json" ]] || fail "не найден config/api_keys.json; скопируйте config/api_keys.example.json и добавьте ключи аккаунтов этого узла"

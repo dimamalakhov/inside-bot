@@ -74,7 +74,7 @@ compose up -d
 
 for attempt in $(seq 1 30); do
     if [[ "$ROLE" == listener ]]; then
-        if compose ps --status running --services | grep -qx listener && compose exec -T redis redis-cli ping | grep -qx PONG; then break; fi
+        if compose ps --status running --services | grep -qx listener; then break; fi
     else
         if compose ps --status running --services | grep -qx rust-trader && compose exec -T redis redis-cli ping | grep -qx PONG; then break; fi
     fi
@@ -82,4 +82,4 @@ for attempt in $(seq 1 30); do
     sleep 2
 done
 compose ps
-info "установка роли $ROLE завершена. Режим торговли задан переменной TRADE_DRY_RUN в .env."
+info "установка роли $ROLE завершена. Торговый узел отправляет реальные ордера Binance."

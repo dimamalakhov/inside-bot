@@ -17,15 +17,19 @@ restore_listener() {
     if [[ "$listener_was_running" == true ]]; then compose start listener; fi
 }
 trap restore_listener EXIT
-compose exec -T redis redis-cli SAVE
 paths=(.env .node-role)
 if [[ "$ROLE" == listener ]]; then paths+=(sessions); else paths+=(config/api_keys.json); fi
 [[ -d "$APP_DIR/logs" ]] && paths+=(logs)
 tar -czf "$archive" -C "$APP_DIR" "${paths[@]}"
-redis_backup="$backup_root/${ROLE}-${stamp}-redis.rdb"
-compose cp redis:/data/dump.rdb "$redis_backup"
-chmod 600 "$redis_backup"
 chmod 600 "$archive"
 restore_listener
 trap - EXIT
-info "резервная копия создана: $archive и $redis_backup (файлы содержат секреты и сессии; храните их в защищённом месте)"
+if [[ "$ROLE" == trader ]]; then
+    compose exec -T redis redis-cli SAVE
+    redis_backup="$backup_root/${ROLE}-${stamp}-redis.rdb"
+    compose cp redis:/data/dump.rdb "$redis_backup"
+    chmod 600 "$redis_backup"
+    info "резервная копия создана: $archive и $redis_backup (файлы содержат секреты; храните их в защищённом месте)"
+else
+    info "резервная копия создана: $archive (содержит Telegram-сессии; храните её в защищённом месте)"
+fi

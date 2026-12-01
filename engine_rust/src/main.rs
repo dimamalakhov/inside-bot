@@ -5,7 +5,7 @@
 //!   2. verify Redis, load exchangeInfo
 //!   3. open one WebSocket API session per trading account
 //!   4. warm the price/balance caches
-//!   5. enter the dispatch loop (Redis queue + UDP bridge in, orders out)
+//!   5. receive Telegram signals from the Germany listener over UDP
 
 mod binance_ws;
 mod bridge;
@@ -16,7 +16,6 @@ mod exchange_info;
 mod executor;
 mod math;
 mod metrics;
-mod queue;
 mod selftest;
 mod signal;
 mod types;
@@ -54,7 +53,7 @@ async fn main() -> Result<()> {
 
     init_tracing();
 
-    let cfg = Arc::new(Config::from_env());
+    let cfg = Arc::new(Config::from_env()?);
     print_banner(&cfg);
 
     // ---- Redis ----------------------------------------------------------
@@ -66,7 +65,7 @@ async fn main() -> Result<()> {
     let redis_client = redis::Client::open(cfg.redis_url.as_str()).context("invalid Redis URL")?;
 
     // ---- accounts -------------------------------------------------------
-    let accounts = load_accounts(&cfg)?;
+    let accounts = load_accounts()?;
     let account_names: Vec<String> = accounts.iter().map(|a| a.owner.clone()).collect();
     info!(
         count = accounts.len(),
@@ -141,46 +140,21 @@ async fn main() -> Result<()> {
     )
     .await?;
 
-    // ---- input pumps ----------------------------------------------------
+    // ---- UDP signal input (listener in Germany -> executor in Japan) ----
     let (signal_tx, mut signal_rx) = mpsc::channel::<String>(SIGNAL_CHANNEL_CAPACITY);
-
-    tokio::spawn(queue::run(
-        cfg.redis_url.clone(),
-        cfg.queue_name.clone(),
-        signal_tx.clone(),
-        shutdown_rx.clone(),
-    ));
-
-    let forward = if cfg.bridge_forward_redis {
-        let connection = redis_client
-            .get_multiplexed_tokio_connection()
-            .await
-            .context("failed to open Redis connection for the UDP bridge")?;
-        Some(bridge::RedisForward {
-            connection,
-            queue: cfg.queue_name.clone(),
-        })
-    } else {
-        None
-    };
-
     {
         let bridge_port = cfg.bridge_port;
         let bridge_tx = signal_tx.clone();
         let bridge_shutdown = shutdown_rx.clone();
         tokio::spawn(async move {
-            if let Err(e) =
-                bridge::run(bridge_port, bridge_tx, forward, bridge_shutdown).await
-            {
-                error!(error = %e, "UDP bridge stopped - signals now arrive via Redis only");
+            if let Err(e) = bridge::run(bridge_port, bridge_tx, bridge_shutdown).await {
+                error!(error = %e, "UDP bridge stopped - signal input unavailable");
             }
         });
     }
-    // Keep only the pumps as senders so `recv()` ends when both stop.
     drop(signal_tx);
 
     info!(
-        queue = %cfg.queue_name,
         udp_port = cfg.bridge_port,
         accounts = executor.accounts().len(),
         "🎯 engine fully operational - waiting for signals"
@@ -230,16 +204,9 @@ fn print_help() {
          --selftest   выполнить автономную проверку и завершить работу\n    \
          --help       показать эту справку\n\n\
          ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ (см. .env):\n    \
-         REDIS_HOST / REDIS_PORT / REDIS_DB или REDIS_URL\n    \
-         REDIS_QUEUE (trade_queue), REDIS_TICKERS_HASH (futures_tickers)\n    \
-         BALANCE_KEY_PREFIX (balance:) или REDIS_BALANCES_HASH (futures_balances)\n    \
-         TRADE_ALLOCATION (0.3) или TRADE_ALLOCATION_BPS (3000)\n    \
-         TP_PERCENT (0.3) / SL_PERCENT (0.3) или варианты *_BPS\n    \
-         SL_LIMIT_SLIPPAGE_PERCENT / SL_LIMIT_SLIPPAGE_BPS\n    \
-         Адреса Binance API Production зафиксированы в приложении\n    \
-         TRADE_DRY_RUN (true), BRIDGE_PORT (5005), BRIDGE_FORWARD_REDIS (false)\n    \
-         Дедупликация: DUPLICATE_SIGNAL_LOCK_SEC (60), REDIS_DEDUP (true)\n    \
-         Уровень журнала Rust: RUST_LOG (info)"
+         TRADE_ALLOCATION_PERCENT, TP_PERCENT, SL_PERCENT\n    \
+         Binance API закреплён за Production; сигналы принимаются по UDP/5005\n    \
+         Защитные STOP и TAKE_PROFIT выставляются условными лимитными ордерами"
     );
 }
 
@@ -247,28 +214,23 @@ fn print_banner(cfg: &Config) {
     info!("🚀 rust_trader {} - ultra-low-latency mode", env!("CARGO_PKG_VERSION"));
     info!("{}", cfg.summary());
     info!(
-        "   allocation={:.2}%  tp={:.2}%  sl={:.2}%  sl_slippage={:.2}%",
+        "   allocation={:.2}%  tp={:.2}%  sl={:.2}%",
         cfg.trade_allocation_bps as f64 / 100.0,
         cfg.tp_bps as f64 / 100.0,
-        cfg.sl_bps as f64 / 100.0,
-        cfg.sl_limit_slippage_bps as f64 / 100.0
+        cfg.sl_bps as f64 / 100.0
     );
 }
 
-fn load_accounts(cfg: &Config) -> Result<Vec<types::AccountConfig>> {
-    let raw = std::fs::read_to_string(&cfg.api_keys_path).with_context(|| {
-        format!(
-            "cannot read API keys at {} (override with API_KEYS_FILE)",
-            cfg.api_keys_path
-        )
-    })?;
+fn load_accounts() -> Result<Vec<types::AccountConfig>> {
+    let path = "config/api_keys.json";
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("не удалось прочитать ключи Binance из {path}"))?;
     let keys: ApiKeysConfig =
-        serde_json::from_str(&raw).context("cannot parse API keys JSON")?;
+        serde_json::from_str(&raw).context("не удалось разобрать JSON с ключами Binance")?;
     let accounts = keys.trading_accounts();
     if accounts.is_empty() {
         anyhow::bail!(
-            "no trading accounts found in {} (founders/friends/clients are empty)",
-            cfg.api_keys_path
+            "в {path} нет торговых аккаунтов (группы founders/friends/clients пусты)"
         );
     }
     Ok(accounts)
@@ -368,9 +330,6 @@ async fn spawn_background_tasks(
         });
     }
 
-    info!(
-        bridge_forward = cfg.bridge_forward_redis,
-        "✅ background tasks started"
-    );
+    info!("✅ background tasks started");
     Ok(())
 }

@@ -15,7 +15,6 @@ pub struct Metrics {
     pub below_min: AtomicU64,
     pub orders_ok: AtomicU64,
     pub orders_failed: AtomicU64,
-    pub dry_runs: AtomicU64,
     pub tpsl_ok: AtomicU64,
     pub tpsl_partial: AtomicU64,
     pub tpsl_failed: AtomicU64,
@@ -38,7 +37,6 @@ pub struct MetricsSnapshot {
     pub below_min: u64,
     pub orders_ok: u64,
     pub orders_failed: u64,
-    pub dry_runs: u64,
     pub tpsl_ok: u64,
     pub tpsl_partial: u64,
     pub tpsl_failed: u64,
@@ -79,7 +77,6 @@ impl Metrics {
             below_min: self.below_min.load(Ordering::Relaxed),
             orders_ok: self.orders_ok.load(Ordering::Relaxed),
             orders_failed: self.orders_failed.load(Ordering::Relaxed),
-            dry_runs: self.dry_runs.load(Ordering::Relaxed),
             tpsl_ok: self.tpsl_ok.load(Ordering::Relaxed),
             tpsl_partial: self.tpsl_partial.load(Ordering::Relaxed),
             tpsl_failed: self.tpsl_failed.load(Ordering::Relaxed),
@@ -97,7 +94,7 @@ impl std::fmt::Display for MetricsSnapshot {
         write!(
             f,
             "signals={} dup={} invalid={} no_ticker={} no_filters={} no_balance={} below_min={} | \
-             orders ok={} fail={} dry={} rtt avg={}us max={}us (n={}) | \
+             orders ok={} fail={} rtt avg={}us max={}us (n={}) | \
              tpsl ok={} partial={} fail={} | fill fast={} polled={}",
             self.signals,
             self.duplicates,
@@ -108,7 +105,6 @@ impl std::fmt::Display for MetricsSnapshot {
             self.below_min,
             self.orders_ok,
             self.orders_failed,
-            self.dry_runs,
             self.latency_avg_us,
             self.latency_max_us,
             self.latency_samples,

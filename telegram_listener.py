@@ -1,6 +1,7 @@
 import os
 import asyncio
 import contextlib
+import json
 import logging
 import socket
 # from logging.handlers import RotatingFileHandler
@@ -8,18 +9,16 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-import redis.asyncio as redis
 from pyrogram import Client, filters, idle
 from pyrogram.handlers import MessageHandler
 
 """
-Multi-session fastest-message listener + Redis publisher + health log
+Multi-session Telegram listener + low-latency bridge + health log
 --------------------------------------------------------------------
 Key features
 ~~~~~~~~~~~~
 1. **Fastest arrival** — prints each channel message only once (from the quickest session).
-2. **Redis enqueue** — immediately pushes the same message into a Redis list queue
-   (`trade_queue`) for downstream consumers.
+2. **UDP forwarding** — sends a compact envelope to the executor in Tokyo.
 3. **Health logging** — writes periodic status and reconnect events to
    `logs/health.log`; console receives only real channel messages.
 4. **Staggered session startup** — mitigates simultaneous login spikes.
@@ -32,9 +31,9 @@ load_dotenv(ENV_PATH)
 
 def _require_env(name: str) -> str:
     value = os.getenv(name)
-    if value is None:
+    if value is None or not value.strip():
         raise RuntimeError(f"Не установлена обязательная переменная окружения {name}")
-    return value
+    return value.strip()
 
 
 API_ID: int = int(_require_env("PYROGRAM_API_ID"))
@@ -46,26 +45,16 @@ SESSION_PREFIX = "listener_"
 SESSION_START_DELAY_SEC = 5.0  # Pause between client.start()
 HEALTH_INTERVAL_SEC = 60  # Health-check cadence (seconds)
 
-# Redis settings
-REDIS_HOST = _require_env("REDIS_HOST")
-REDIS_PORT = int(_require_env("REDIS_PORT"))
-REDIS_QUEUE = _require_env("REDIS_QUEUE")
-REDIS_RECONNECT_SEC = 5  # Back-off between reconnect attempts
-
 # --- UDP bridge (Европа -> Токио) ---------------------------------------------
-# Если BRIDGE_HOST задан, каждый сигнал дополнительно уходит в Токио по UDP.
-# Полезная нагрузка — тот же текст сообщения, что и в Redis: движок разбирает
-# оба формата (`#BTC Bullish` и JSON).
-BRIDGE_HOST = os.getenv("BRIDGE_HOST")
-BRIDGE_PORT = int(os.getenv("BRIDGE_PORT", "5005"))
-BRIDGE_ADDR = (BRIDGE_HOST, BRIDGE_PORT) if BRIDGE_HOST else None
-_bridge_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) if BRIDGE_ADDR else None
+# Both nodes use fixed UDP port 5005; only the Tokyo address changes per deployment.
+BRIDGE_HOST = _require_env("BRIDGE_HOST")
+BRIDGE_PORT = 5005
+BRIDGE_ADDR = (BRIDGE_HOST, BRIDGE_PORT)
+_bridge_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
 
 def forward_to_bridge(payload: str) -> None:
-    """Fire-and-forget дублирование сигнала в Токио (3 копии, как bridge_client.py)."""
-    if _bridge_socket is None:
-        return
+    """Fire-and-forget дублирование одного сигнала в Токио тремя UDP-пакетами."""
     data = payload.encode("utf-8", "replace")
     for _ in range(3):
         try:
@@ -99,10 +88,9 @@ health_logger, health_listener = setup_logger(
 )
 health_logger.propagate = False
 
-# ─── Deduplication + Redis state ───────────────────────────────────────────────
+# ─── Deduplication ─────────────────────────────────────────────────────────────
 _last_seen_id: int | None = None
 _lock = asyncio.Lock()
-redis_client: redis.Redis | None = None  # Initialised in init_redis()
 
 
 # ─── Fast handler ──────────────────────────────────────────────────────────────
@@ -118,7 +106,7 @@ async def _mark_if_new(message_id: int) -> bool:
 
 
 async def fast_handler(client: Client, message):
-    """Print & push a channel message if it is first to arrive."""
+    """Forward a channel message once, using the fastest Telegram session."""
     if not await _mark_if_new(message.id):
         return
 
@@ -129,19 +117,12 @@ async def fast_handler(client: Client, message):
 
     msg_logger.info("TG: %s | %s → %s", message.date.isoformat(), client.name, message_content)
 
-    # 1) UDP-мост в Токио (если настроен) — не зависит от локального Redis
-    forward_to_bridge(message_content)
-
-    # 2) Redis: downstream automation
-    if redis_client is None:
-        return  # Redis not ready; skip silently (already logged)
-
-    payload = message_content  # Customize as needed (e.g., JSON)
-    try:
-        # Fire-and-forget to avoid blocking the event loop
-        asyncio.create_task(redis_client.rpush(REDIS_QUEUE, payload))
-    except Exception as exc:
-        health_logger.error("Redis enqueue failed: %s", exc)
+    payload = json.dumps(
+        {"signal_id": f"{TARGET_CHAT}:{message.id}", "text": message_content},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    forward_to_bridge(payload)
 
 
 # ─── Health check ──────────────────────────────────────────────────────────────
@@ -167,21 +148,6 @@ async def health_check(clients: list[Client]):
                            ", ".join(online) if online else "-",
                            ", ".join(offline) if offline else "-")
         await asyncio.sleep(HEALTH_INTERVAL_SEC)
-
-
-# ─── Redis connection management ───────────────────────────────────────────────
-async def init_redis() -> redis.Redis | None:
-    global redis_client
-    while True:
-        try:
-            rc = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
-            await rc.ping()
-            health_logger.info("Connected to Redis %s:%s", REDIS_HOST, REDIS_PORT)
-            redis_client = rc
-            return rc
-        except redis.exceptions.ConnectionError as e:
-            health_logger.error("Redis connection failed: %s. Retrying in %s s…", e, REDIS_RECONNECT_SEC)
-            await asyncio.sleep(REDIS_RECONNECT_SEC)
 
 
 # ─── Client lifecycle ──────────────────────────────────────────────────────────
@@ -226,7 +192,6 @@ async def shutdown_clients(clients: list[Client]):
 
 # ─── Main entrypoint ───────────────────────────────────────────────────────────
 async def main():
-    await init_redis()
     clients = await init_clients()
     health_task = asyncio.create_task(health_check(clients))
     try:
@@ -237,8 +202,7 @@ async def main():
         with contextlib.suppress(asyncio.CancelledError):
             await health_task
         await shutdown_clients(clients)
-        if redis_client is not None:
-            await redis_client.close()
+        _bridge_socket.close()
 
         msg_listener.stop()
         health_listener.stop()

@@ -1,6 +1,6 @@
 [Unit]
-Description=Rocket v2 - Telegram listener (signals -> Redis + UDP bridge)
-After=network-online.target redis-server.service
+Description=Inside Bot — приём сигналов Telegram и передача по UDP
+After=network-online.target
 Wants=network-online.target
 
 [Service]

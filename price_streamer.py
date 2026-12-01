@@ -11,7 +11,6 @@ from typing import Any
 import ccxt.pro
 import redis.asyncio as redis
 from dotenv import load_dotenv
-from tabulate import tabulate
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -39,11 +38,6 @@ REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
 REDIS_DB = int(os.getenv("REDIS_DB", "0"))
 TICKERS_HASH = os.getenv("REDIS_TICKERS_HASH", "futures_tickers")
 CONFIG_FILE = Path("./config/api_keys.json")
-DISPLAY_UPDATES = False
-
-
-ticker_data: dict[str, dict[str, Any]] = {}
-
 # Кроссплатформенная настройка политики цикла событий для Windows
 if platform.system() == 'Windows':
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
@@ -105,8 +99,7 @@ async def update_symbol_ticker(exchange, symbol, redis_client, leverages):
             # Например, 'TRX/USDT:USDT' -> 'TRXUSDT'
             redis_symbol_key = format_symbol_key(symbol)
 
-            # Обновляем глобальный словарь и записываем данные в Redis
-            ticker_data[redis_symbol_key] = data
+            # Пишем обновлённую цену и плечо в Redis для торгового движка.
             await redis_client.hset(TICKERS_HASH, redis_symbol_key, json.dumps(data))
 
         except Exception as e:
@@ -114,28 +107,6 @@ async def update_symbol_ticker(exchange, symbol, redis_client, leverages):
             redis_symbol_key = format_symbol_key(symbol)
             log.warning("Не удалось обновить %s: %s", redis_symbol_key, e, exc_info=True)
             await asyncio.sleep(1)
-
-
-async def print_updates():
-    prev_data = {}
-    headers = ['Symbol', 'Last Price', 'Min Qty', 'Leverage', 'Timestamp']
-    while True:
-        updates = []
-        for symbol, data in ticker_data.items():
-            # Если данных ранее не было или они изменились
-            if symbol not in prev_data or data != prev_data[symbol]:
-                row = [
-                    symbol,
-                    data.get("last"),
-                    data.get("min_qty"),
-                    data.get("leverage"),
-                    time.strftime("%H:%M:%S", time.localtime(data.get("timestamp", 0)))
-                ]
-                updates.append(row)
-        if updates:
-            print(tabulate(updates, headers=headers, tablefmt="grid"))
-        prev_data = ticker_data.copy()
-        await asyncio.sleep(1)
 
 
 async def main():
@@ -182,12 +153,17 @@ async def main():
         tasks = []
         # Запускаем отдельную задачу обновления для каждого символа
         for symbol in symbols:
-            tasks.append(update_symbol_ticker(exchange, symbol, redis_client, leverages))
-        # Задача, выводящая только изменившиеся данные
-        if DISPLAY_UPDATES:
-            tasks.append(print_updates())
+            tasks.append(
+                asyncio.create_task(
+                    update_symbol_ticker(exchange, symbol, redis_client, leverages)
+                )
+            )
         await asyncio.gather(*tasks)
     finally:
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         await exchange.close()
         await redis_client.close()
 

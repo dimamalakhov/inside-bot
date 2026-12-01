@@ -473,7 +473,6 @@ impl ApiKeysConfig {
 pub struct TpSlParams {
     pub tp_bps: u64,
     pub sl_bps: u64,
-    pub sl_limit_slippage_bps: u64,
 }
 
 impl Default for TpSlParams {
@@ -481,7 +480,6 @@ impl Default for TpSlParams {
         Self {
             tp_bps: 30,                 // 0.30%
             sl_bps: 30,                 // 0.30%
-            sl_limit_slippage_bps: 50,  // 0.50%
         }
     }
 }

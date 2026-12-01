@@ -2,12 +2,27 @@
 """Проверяет формат JSON-конфигурации Binance, не выводя секреты."""
 
 import json
+import os
 import sys
 from pathlib import Path
 
 
 def main() -> int:
     path = Path(sys.argv[1] if len(sys.argv) > 1 else "config/api_keys.json")
+    for name, maximum in (
+        ("TRADE_ALLOCATION_PERCENT", 100.0),
+        ("TP_PERCENT", 5_000.0),
+        ("SL_PERCENT", 5_000.0),
+    ):
+        try:
+            value = float(os.environ[name])
+        except (KeyError, ValueError):
+            print(f"Переменная {name} должна содержать число", file=sys.stderr)
+            return 1
+        if not 0 < value <= maximum:
+            print(f"Переменная {name} должна быть больше 0 и не превышать {maximum}", file=sys.stderr)
+            return 1
+
     try:
         config = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:

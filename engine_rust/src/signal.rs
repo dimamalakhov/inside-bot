@@ -2,9 +2,8 @@
 //!
 //! Two wire formats reach the engine and both must work unchanged:
 //!
-//! 1. `telegram_listener.py` pushes the **raw Telegram text**
-//!    (`"#BTC Bullish ..."`) into `trade_queue`.
-//! 2. `bridge_client.py` / `bridge.rs` send **JSON** (`{"symbol":"BTCUSDT","side":"BUY"}`).
+//! `telegram_listener.py` sends JSON with a stable Telegram message ID and raw
+//! message text; direct `{ "symbol": ..., "side": ... }` payloads also parse.
 //!
 //! Parsing is allocation-light: a single `String` for the symbol plus a `Copy`
 //! side, no regex engine in the hot path.
@@ -15,6 +14,7 @@ use crate::types::Side;
 pub struct ParsedSignal {
     pub symbol: String,
     pub side: Side,
+    pub signal_id: Option<String>,
 }
 
 /// Parses either wire format. Returns `None` for noise (non-signal messages).
@@ -32,13 +32,27 @@ pub fn parse(raw: &str) -> Option<ParsedSignal> {
 
 fn parse_json(raw: &str) -> Option<ParsedSignal> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let symbol = value.get("symbol")?.as_str()?;
-    let side = value.get("side")?.as_str()?;
-    let side = Side::parse(side)?;
-    Some(ParsedSignal {
-        symbol: normalize_symbol(symbol)?,
-        side,
-    })
+    let signal_id = value
+        .get("signal_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| valid_signal_id(id))
+        .map(str::to_owned);
+
+    if let (Some(symbol), Some(side)) = (
+        value.get("symbol").and_then(serde_json::Value::as_str),
+        value.get("side").and_then(serde_json::Value::as_str),
+    ) {
+        return Some(ParsedSignal {
+            symbol: normalize_symbol(symbol)?,
+            side: Side::parse(side)?,
+            signal_id,
+        });
+    }
+
+    let text = value.get("text")?.as_str()?;
+    let mut parsed = parse_text(text)?;
+    parsed.signal_id = signal_id;
+    Some(parsed)
 }
 
 fn parse_text(raw: &str) -> Option<ParsedSignal> {
@@ -57,13 +71,25 @@ fn parse_text(raw: &str) -> Option<ParsedSignal> {
             if let (Some(symbol), Some(side)) =
                 (normalize_symbol(coin), side_in(&bytes[hash..]))
             {
-                return Some(ParsedSignal { symbol, side });
+                return Some(ParsedSignal {
+                    symbol,
+                    side,
+                    signal_id: None,
+                });
             }
         }
         search_from = coin_end.max(hash + 1);
     }
 
     None
+}
+
+fn valid_signal_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 120
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'-'))
 }
 
 /// Finds the first occurrence of `"bullish"` or `"bearish"` (ASCII

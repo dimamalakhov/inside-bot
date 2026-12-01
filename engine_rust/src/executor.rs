@@ -58,7 +58,6 @@ impl TradeExecutor {
         let tp_sl_params = TpSlParams {
             tp_bps: cfg.tp_bps,
             sl_bps: cfg.sl_bps,
-            sl_limit_slippage_bps: cfg.sl_limit_slippage_bps,
         };
 
         let accounts = accounts
@@ -94,8 +93,7 @@ impl TradeExecutor {
         &self.dedup
     }
 
-    /// Entry point for a raw queue/bridge payload. Returns immediately: the
-    /// actual work runs in a spawned task so the queue consumer keeps draining.
+    /// Entry point for a listener payload. Work runs asynchronously per signal.
     pub async fn handle_signal(self: &Arc<Self>, raw: String) {
         let Some(parsed) = signal::parse(&raw) else {
             Metrics::inc(&self.metrics.invalid_signals);
@@ -105,12 +103,18 @@ impl TradeExecutor {
 
         Metrics::inc(&self.metrics.signals);
 
-        if !self.dedup.check_and_mark(&parsed.symbol, parsed.side) {
+        if !self.dedup.check_and_mark(
+            parsed.signal_id.as_deref(),
+            &parsed.symbol,
+            parsed.side,
+        ) {
             Metrics::inc(&self.metrics.duplicates);
             debug!(symbol = %parsed.symbol, side = %parsed.side, "duplicate signal suppressed");
             return;
         }
-        self.dedup.remove_opposite(&parsed.symbol, parsed.side);
+        if parsed.signal_id.is_none() {
+            self.dedup.remove_opposite(&parsed.symbol, parsed.side);
+        }
 
         let executor = self.clone();
         tokio::spawn(async move { executor.process(parsed).await });
@@ -120,20 +124,21 @@ impl TradeExecutor {
         let symbol: Arc<str> = Arc::from(parsed.symbol.as_str());
         let side = parsed.side;
 
-        // Cross-process / cross-restart lock, identical key to the Python engine.
-        if self.cfg.redis_dedup {
-            match self.acquire_redis_lock(&symbol, side).await {
-                Ok(true) => self.release_redis_lock_opposite(&symbol, side),
-                Ok(false) => {
-                    Metrics::inc(&self.metrics.duplicates);
-                    debug!(symbol = %symbol, side = %side, "duplicate signal (redis lock)");
-                    return;
+        match self.acquire_redis_lock(&parsed).await {
+            Ok(true) => {
+                if parsed.signal_id.is_none() {
+                    self.release_redis_lock_opposite(&symbol, side);
                 }
-                Err(e) => {
-                    // Redis trouble must not stop trading: the local lock already
-                    // filtered the signal.
-                    warn!(error = %e, "redis dedup lock failed, continuing");
-                }
+            }
+            Ok(false) => {
+                Metrics::inc(&self.metrics.duplicates);
+                debug!(symbol = %symbol, side = %side, "duplicate signal (redis lock)");
+                return;
+            }
+            Err(e) => {
+                // Redis trouble must not stop trading: local dedup already
+                // filtered repeated packets in this process.
+                warn!(error = %e, "redis dedup lock failed, continuing");
             }
         }
 
@@ -217,21 +222,6 @@ impl TradeExecutor {
         }
 
         let quantity = format_quantity(qty, &filters);
-
-        if self.cfg.dry_run {
-            Metrics::inc(&self.metrics.dry_runs);
-            info!(
-                account = %account.name,
-                symbol = %symbol,
-                side = %side,
-                qty = %quantity,
-                price = price_scaled_to_f64(price),
-                notional_usdt = scaled_to_f64(actual_notional),
-                leverage,
-                "[dry-run] market order suppressed"
-            );
-            return;
-        }
 
         let started = Instant::now();
         let result = account
@@ -393,9 +383,12 @@ impl TradeExecutor {
             .await
     }
 
-    /// `SET processed_signal:<symbol>_<side> 1 NX EX <ttl>`.
-    async fn acquire_redis_lock(&self, symbol: &str, side: Side) -> redis::RedisResult<bool> {
-        let key = format!("processed_signal:{}_{}", symbol, side.as_str());
+    /// Locks by Telegram message ID; legacy raw text falls back to symbol/side.
+    async fn acquire_redis_lock(&self, signal: &ParsedSignal) -> redis::RedisResult<bool> {
+        let key = match signal.signal_id.as_deref() {
+            Some(id) => format!("processed_signal:id:{id}"),
+            None => format!("processed_signal:{}_{}", signal.symbol, signal.side.as_str()),
+        };
         let mut connection = self.redis.clone();
         let reply: Option<String> = redis::cmd("SET")
             .arg(&key)

@@ -1,13 +1,13 @@
 services:
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes", "--port", "${REDIS_PORT:-6379}"]
+    command: ["redis-server", "--appendonly", "yes"]
     restart: unless-stopped
     volumes:
       - trader_redis_data:/data
     networks: [inside]
     healthcheck:
-      test: ["CMD", "redis-cli", "-p", "${REDIS_PORT:-6379}", "ping"]
+      test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -29,7 +29,7 @@ services:
     restart: unless-stopped
     user: "${APP_UID:-10001}:${APP_GID:-10001}"
     env_file: [.env]
-    environment: {REDIS_HOST: redis}
+    environment: {REDIS_HOST: redis, REDIS_PORT: "6379", REDIS_DB: "0", REDIS_TICKERS_HASH: futures_tickers}
     depends_on:
       redis:
         condition: service_healthy
@@ -53,7 +53,7 @@ services:
     restart: unless-stopped
     user: "${APP_UID:-10001}:${APP_GID:-10001}"
     env_file: [.env]
-    environment: {REDIS_HOST: redis}
+    environment: {REDIS_HOST: redis, REDIS_PORT: "6379", REDIS_DB: "0"}
     depends_on:
       redis:
         condition: service_healthy
@@ -77,28 +77,6 @@ services:
         soft: 1048576
         hard: 1048576
     env_file: [.env]
-    environment: {REDIS_HOST: redis, TRADE_DRY_RUN: "${TRADE_DRY_RUN:-true}"}
-    depends_on:
-      redis:
-        condition: service_healthy
-    volumes:
-      - ./config/api_keys.json:/app/config/api_keys.json:ro
-      - ./.env:/app/.env:ro
-    networks: [inside]
-    ports:
-      - "${BRIDGE_PORT:-5005}:${BRIDGE_PORT:-5005}/udp"
-    security_opt: ["no-new-privileges:true"]
-    cap_drop: ["ALL"]
-    logging: *app_logging
-
-  account-config-reset:
-    image: inside-bot-trader:local
-    command: ["python", "reset_account_config.py"]
-    init: true
-    profiles: ["account-setup"]
-    restart: unless-stopped
-    user: "${APP_UID:-10001}:${APP_GID:-10001}"
-    env_file: [.env]
     environment: {REDIS_HOST: redis}
     depends_on:
       redis:
@@ -107,6 +85,8 @@ services:
       - ./config/api_keys.json:/app/config/api_keys.json:ro
       - ./.env:/app/.env:ro
     networks: [inside]
+    ports:
+      - "5005:5005/udp"
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
     logging: *app_logging

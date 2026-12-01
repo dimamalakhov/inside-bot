@@ -5,7 +5,6 @@ import logging
 import os
 import platform
 from pathlib import Path
-from typing import Dict
 
 import ccxt.pro
 import redis.asyncio as redis
@@ -39,14 +38,11 @@ if platform.system() == "Windows":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 
-global_balances: Dict[str, dict] = {}
-
 async def watch_balance_for_account(owner, exchange, redis_client):
     try:
         # Загружаем рынки для проверки подключения и получения начального баланса
         await exchange.load_markets()
         initial_balance = await exchange.fetch_balance()
-        global_balances[owner] = initial_balance
         # Приводим значение к числу и сохраняем как строку
         initial_value = str(float(initial_balance['info']['totalWalletBalance']))
         await redis_client.set(f"balance:{owner}", initial_value)
@@ -58,7 +54,6 @@ async def watch_balance_for_account(owner, exchange, redis_client):
         try:
             # Метод watch_balance ждёт обновлений баланса через вебсокет
             balance = await exchange.watch_balance()
-            global_balances[owner] = balance
             # Приводим значение к числу и сохраняем как строку
             new_balance = str(float(balance['total']['USDT']))
             await redis_client.set(f"balance:{owner}", new_balance)
@@ -81,6 +76,7 @@ async def main():
         api_keys_groups = json.load(f)
 
     tasks = []
+    exchanges = []
     # Перебираем все группы
     for group_name, group_keys in api_keys_groups.items():
         # Фильтруем только founders, friends и clients
@@ -98,6 +94,7 @@ async def main():
                         'defaultType': 'future'
                     },
                 })
+                exchanges.append(exchange)
 
                 task = asyncio.create_task(watch_balance_for_account(owner, exchange, redis_client))
                 tasks.append(task)
@@ -105,6 +102,13 @@ async def main():
     try:
         await asyncio.gather(*tasks)
     finally:
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for exchange in exchanges:
+            await exchange.close()
+        await redis_client.close()
         log_listener.stop()
 
 if __name__ == '__main__':

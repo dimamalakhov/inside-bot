@@ -1,28 +1,18 @@
 //! UDP bridge receiver (Europe listener -> Tokyo trader).
 //!
-//! `bridge_client.py` sends the same JSON payload 3 times for redundancy; the
-//! deduplicator in the executor absorbs the copies, so this layer just forwards
-//! every packet as fast as possible and never blocks on a slow consumer.
+//! `telegram_listener.py` sends each message envelope three times for delivery
+//! redundancy; stable Telegram message IDs let the executor discard duplicates.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-
 use anyhow::{Context, Result};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, error, info, warn};
 
-/// Optional Redis fan-out: keeps the legacy "UDP -> trade_queue" behaviour for
-/// a second consumer (e.g. the Python engine running in duel mode).
-pub struct RedisForward {
-    pub connection: redis::aio::MultiplexedConnection,
-    pub queue: String,
-}
-
 pub async fn run(
     port: u16,
     tx: mpsc::Sender<String>,
-    forward: Option<RedisForward>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<()> {
     let address = format!("0.0.0.0:{port}");
@@ -60,22 +50,6 @@ pub async fn run(
                 }
 
                 debug!(%peer, payload, "udp signal");
-
-                if let Some(forward) = forward.as_ref() {
-                    let mut connection = forward.connection.clone();
-                    let queue = forward.queue.clone();
-                    let payload = payload.to_string();
-                    tokio::spawn(async move {
-                        let result: redis::RedisResult<i64> = redis::cmd("RPUSH")
-                            .arg(&queue)
-                            .arg(payload)
-                            .query_async(&mut connection)
-                            .await;
-                        if let Err(e) = result {
-                            debug!(error = %e, "udp bridge could not forward to Redis");
-                        }
-                    });
-                }
 
                 if tx.try_send(payload.to_string()).is_err() {
                     // Never block the socket: signals are redundant, a full
