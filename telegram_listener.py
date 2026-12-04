@@ -82,7 +82,9 @@ return 0
 """
 
 
-async def _enqueue_once(signal_id: str, payload: str) -> tuple[bool, int, int]:
+async def _enqueue_once(
+    signal_id: str, payload: str
+) -> tuple[bool, int, int, int, float]:
     if _redis_client is None:
         raise RuntimeError("Клиент Redis очереди ещё не запущен")
     digest = hashlib.sha256(signal_id.encode("utf-8")).hexdigest()
@@ -90,6 +92,8 @@ async def _enqueue_once(signal_id: str, payload: str) -> tuple[bool, int, int]:
     payload_data = json.loads(payload)
     payload_data["listener_enqueue_started_at_unix_ns"] = enqueue_started_at_ns
     queued_payload = json.dumps(payload_data, ensure_ascii=False, separators=(",", ":"))
+    redis_eval_started_at_ns = time.time_ns()
+    redis_eval_started_monotonic_ns = time.perf_counter_ns()
     result = await _redis_client.eval(
         _ENQUEUE_ONCE_SCRIPT,
         2,
@@ -98,10 +102,21 @@ async def _enqueue_once(signal_id: str, payload: str) -> tuple[bool, int, int]:
         SIGNAL_DEDUP_TTL_SEC,
         queued_payload,
     )
-    return bool(int(result[0])), enqueue_started_at_ns, int(result[1])
+    redis_eval_rtt_ms = (
+        time.perf_counter_ns() - redis_eval_started_monotonic_ns
+    ) / 1_000_000
+    return (
+        bool(int(result[0])),
+        enqueue_started_at_ns,
+        int(result[1]),
+        redis_eval_started_at_ns,
+        redis_eval_rtt_ms,
+    )
 
 
-async def _enqueue_with_retry(signal_id: str, payload: str) -> tuple[bool, int, int]:
+async def _enqueue_with_retry(
+    signal_id: str, payload: str
+) -> tuple[bool, int, int, int, float]:
     delay = 0.25
     while True:
         try:
@@ -139,25 +154,36 @@ async def fast_handler(client: Client, message) -> None:
         ensure_ascii=False,
         separators=(",", ":"),
     )
-    inserted, enqueue_started_at_ns, redis_enqueued_at_ns = await _enqueue_with_retry(
-        signal_id, payload
-    )
+    (
+        inserted,
+        enqueue_started_at_ns,
+        redis_enqueued_at_ns,
+        redis_eval_started_at_ns,
+        redis_eval_rtt_ms,
+    ) = await _enqueue_with_retry(signal_id, payload)
     if inserted:
         enqueue_confirmed_at_ns = time.time_ns()
+        handler_to_redis_eval_start_ms = (
+            time.perf_counter_ns() - received_monotonic_ns
+        ) / 1_000_000 - redis_eval_rtt_ms
         receive_to_enqueue_confirmed_ms = (
             time.perf_counter_ns() - received_monotonic_ns
         ) / 1_000_000
         msg_logger.info(
             "SIGNAL_ENQUEUED signal_id=%s telegram_message_at_unix_ns=%s "
             "listener_received_at_unix_ns=%s listener_enqueue_started_at_unix_ns=%s "
+            "listener_redis_eval_started_at_unix_ns=%s handler_to_redis_eval_start_ms=%.3f "
             "listener_redis_enqueued_at_unix_ns=%s listener_enqueue_confirmed_at_unix_ns=%s "
-            "receive_to_enqueue_confirmed_ms=%.3f source=%s text=%s",
+            "redis_eval_rtt_ms=%.3f receive_to_enqueue_confirmed_ms=%.3f source=%s text=%s",
             signal_id,
             telegram_message_at_ns,
             received_at_ns,
             enqueue_started_at_ns,
+            redis_eval_started_at_ns,
+            handler_to_redis_eval_start_ms,
             redis_enqueued_at_ns,
             enqueue_confirmed_at_ns,
+            redis_eval_rtt_ms,
             receive_to_enqueue_confirmed_ms,
             client.name,
             message_content,
