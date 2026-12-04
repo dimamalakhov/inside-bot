@@ -111,7 +111,15 @@ async def update_symbol_ticker(exchange, symbol, redis_client, leverages, levera
 
 async def main():
     # Инициализируем асинхронного клиента Redis (убедитесь, что параметры подключения совпадают)
-    redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
+    # До тысячи подписок могут одновременно получить тик и отправить запись в Redis.
+    # Стандартный пул redis-py на 100 подключений приводит к MaxConnectionsError.
+    redis_client = redis.Redis(
+        host=REDIS_HOST,
+        port=REDIS_PORT,
+        db=REDIS_DB,
+        decode_responses=True,
+        max_connections=1024,
+    )
     leverage_overrides = {
         key: int(value)
         for key, value in (await redis_client.hgetall(LEVERAGE_OVERRIDES_HASH)).items()
