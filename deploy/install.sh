@@ -52,6 +52,10 @@ arch="$(dpkg --print-architecture)"
 codename="${UBUNTU_CODENAME:-$VERSION_CODENAME}"
 printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu %s stable\n' "$arch" "$codename" > /etc/apt/sources.list.d/docker.list
 apt-get update
+if dpkg -s docker-compose-v2 >/dev/null 2>&1; then
+    info "удаляется конфликтующий пакет Ubuntu docker-compose-v2; вместо него используется docker-compose-plugin"
+    apt-get remove -y docker-compose-v2
+fi
 apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 systemctl enable --now docker
 docker info >/dev/null
