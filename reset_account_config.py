@@ -3,6 +3,7 @@ import contextlib
 import json
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any, Dict
 
@@ -16,7 +17,12 @@ BASE_DIR = Path(__file__).resolve().parent
 log = logging.getLogger("account_reset")
 log.setLevel(logging.INFO)
 handler = logging.StreamHandler()
-handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+formatter = logging.Formatter(
+    "%(asctime)s.%(msecs)03dZ %(levelname)s %(message)s",
+    datefmt="%Y-%m-%dT%H:%M:%S",
+)
+formatter.converter = time.gmtime
+handler.setFormatter(formatter)
 log.addHandler(handler)
 log.propagate = False
 

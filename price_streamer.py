@@ -20,7 +20,11 @@ BASE_DIR = Path(__file__).resolve().parent
 log = logging.getLogger("prices")
 log.setLevel(logging.INFO)
 
-log_formatter = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+log_formatter = logging.Formatter(
+    "%(asctime)s.%(msecs)03dZ %(levelname)s %(message)s",
+    datefmt="%Y-%m-%dT%H:%M:%S",
+)
+log_formatter.converter = time.gmtime
 
 # File logging disabled
 # file_handler = ...

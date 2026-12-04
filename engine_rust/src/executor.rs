@@ -8,7 +8,7 @@
 //! duplicate lock, which runs inside the per-signal task rather than inline.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tracing::{debug, error, info, warn};
 
@@ -25,6 +25,21 @@ use crate::math::{
 use crate::metrics::Metrics;
 use crate::signal::{self, ParsedSignal};
 use crate::types::{Side, SymbolFilters, TickerData, TpSlParams};
+
+fn unix_time_ns() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+        .min(u64::MAX as u128) as u64
+}
+
+fn signed_delta_us(started_at_unix_ns: Option<u64>, finished_at_unix_ns: u64) -> Option<i64> {
+    started_at_unix_ns.map(|started| {
+        ((finished_at_unix_ns as i128 - started as i128) / 1_000)
+            .clamp(i64::MIN as i128, i64::MAX as i128) as i64
+    })
+}
 
 /// One tradable account: its WS session, protective-order manager and the
 /// index of its balance slot in the cache.
@@ -116,6 +131,32 @@ impl TradeExecutor {
             self.dedup.remove_opposite(&parsed.symbol, parsed.side);
         }
 
+        let executor_handler_started_at_unix_ns = unix_time_ns();
+        info!(
+            signal_id = parsed.signal_id.as_deref().unwrap_or("unknown"),
+            symbol = %parsed.symbol,
+            side = %parsed.side,
+            telegram_message_at_unix_ns = ?parsed.timing.telegram_message_at_unix_ns,
+            listener_received_at_unix_ns = ?parsed.timing.listener_received_at_unix_ns,
+            listener_enqueue_started_at_unix_ns = ?parsed.timing.listener_enqueue_started_at_unix_ns,
+            executor_udp_received_at_unix_ns = ?parsed.timing.executor_udp_received_at_unix_ns,
+            executor_redis_enqueue_started_at_unix_ns = ?parsed.timing.executor_redis_enqueue_started_at_unix_ns,
+            executor_handler_started_at_unix_ns,
+            listener_to_executor_handler_us = ?signed_delta_us(
+                parsed.timing.listener_received_at_unix_ns,
+                executor_handler_started_at_unix_ns,
+            ),
+            executor_udp_to_handler_us = ?signed_delta_us(
+                parsed.timing.executor_udp_received_at_unix_ns,
+                executor_handler_started_at_unix_ns,
+            ),
+            executor_queue_wait_us = ?signed_delta_us(
+                parsed.timing.executor_redis_enqueue_started_at_unix_ns,
+                executor_handler_started_at_unix_ns,
+            ),
+            "signal timing"
+        );
+
         let executor = self.clone();
         tokio::spawn(async move { executor.process(parsed).await });
     }
@@ -123,6 +164,8 @@ impl TradeExecutor {
     async fn process(self: Arc<Self>, parsed: ParsedSignal) {
         let symbol: Arc<str> = Arc::from(parsed.symbol.as_str());
         let side = parsed.side;
+        let signal_id = parsed.signal_id.as_deref().map(Arc::<str>::from);
+        let listener_received_at_unix_ns = parsed.timing.listener_received_at_unix_ns;
 
         match self.acquire_redis_lock(&parsed).await {
             Ok(true) => {
@@ -160,9 +203,18 @@ impl TradeExecutor {
             let account = account.clone();
             let executor = self.clone();
             let symbol = symbol.clone();
+            let signal_id = signal_id.clone();
             tasks.push(tokio::spawn(async move {
                 executor
-                    .execute_for_account(account, symbol, side, ticker, filters)
+                    .execute_for_account(
+                        account,
+                        symbol,
+                        side,
+                        ticker,
+                        filters,
+                        signal_id,
+                        listener_received_at_unix_ns,
+                    )
                     .await;
             }));
         }
@@ -189,6 +241,8 @@ impl TradeExecutor {
         side: Side,
         ticker: TickerData,
         filters: SymbolFilters,
+        signal_id: Option<Arc<str>>,
+        listener_received_at_unix_ns: Option<u64>,
     ) {
         let balance = self.cache.balance_scaled(account.index);
         if balance == 0 {
@@ -224,6 +278,7 @@ impl TradeExecutor {
         let quantity = format_quantity(qty, &filters);
 
         let started = Instant::now();
+        let order_request_started_at_unix_ns = unix_time_ns();
         let result = account
             .client
             .place(OrderSpec::market(&symbol, side, quantity.clone()))
@@ -232,10 +287,12 @@ impl TradeExecutor {
         match result {
             Ok(order) => {
                 let rtt_us = started.elapsed().as_micros() as u64;
+                let order_response_at_unix_ns = unix_time_ns();
                 Metrics::inc(&self.metrics.orders_ok);
                 self.metrics.observe_latency(rtt_us);
 
                 info!(
+                    signal_id = signal_id.as_deref().unwrap_or("unknown"),
                     account = %account.name,
                     symbol = %symbol,
                     side = %side,
@@ -244,6 +301,12 @@ impl TradeExecutor {
                     status = %order.status,
                     filled = order.is_filled(),
                     avg_price = %order.avg_price,
+                    order_request_started_at_unix_ns,
+                    order_response_at_unix_ns,
+                    listener_to_order_response_us = ?signed_delta_us(
+                        listener_received_at_unix_ns,
+                        order_response_at_unix_ns,
+                    ),
                     rtt_us,
                     "order accepted"
                 );
@@ -266,7 +329,15 @@ impl TradeExecutor {
 
                 match fill {
                     Some((avg_price, executed_qty)) => {
-                        self.spawn_bracket(account, symbol, side, avg_price, executed_qty, filters)
+                        self.spawn_bracket(
+                            account,
+                            symbol,
+                            side,
+                            avg_price,
+                            executed_qty,
+                            filters,
+                            signal_id.clone(),
+                        )
                     }
                     None => warn!(
                         account = %account.name,
@@ -279,6 +350,7 @@ impl TradeExecutor {
             Err(e) => {
                 Metrics::inc(&self.metrics.orders_failed);
                 error!(
+                    signal_id = signal_id.as_deref().unwrap_or("unknown"),
                     account = %account.name,
                     symbol = %symbol,
                     side = %side,
@@ -299,6 +371,7 @@ impl TradeExecutor {
         avg_price: u64,
         executed_qty: u64,
         filters: SymbolFilters,
+        signal_id: Option<Arc<str>>,
     ) {
         let metrics = self.metrics.clone();
         let tp_sl = account.tp_sl.clone();
@@ -313,6 +386,7 @@ impl TradeExecutor {
                 Metrics::inc(&metrics.tpsl_ok);
                 info!(
                     account = %account_name,
+                    signal_id = signal_id.as_deref().unwrap_or("unknown"),
                     symbol = %symbol,
                     avg_price = price_scaled_to_f64(avg_price),
                     qty = %format_quantity(executed_qty, &filters),
@@ -322,6 +396,7 @@ impl TradeExecutor {
                 Metrics::inc(&metrics.tpsl_partial);
                 error!(
                     account = %account_name,
+                    signal_id = signal_id.as_deref().unwrap_or("unknown"),
                     symbol = %symbol,
                     tp_error = ?bracket.tp_error,
                     sl_error = ?bracket.sl_error,
@@ -331,6 +406,7 @@ impl TradeExecutor {
                 Metrics::inc(&metrics.tpsl_failed);
                 error!(
                     account = %account_name,
+                    signal_id = signal_id.as_deref().unwrap_or("unknown"),
                     symbol = %symbol,
                     tp_error = ?bracket.tp_error,
                     sl_error = ?bracket.sl_error,

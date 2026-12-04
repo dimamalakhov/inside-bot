@@ -15,6 +15,16 @@ pub struct ParsedSignal {
     pub symbol: String,
     pub side: Side,
     pub signal_id: Option<String>,
+    pub timing: SignalTiming,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignalTiming {
+    pub telegram_message_at_unix_ns: Option<u64>,
+    pub listener_received_at_unix_ns: Option<u64>,
+    pub listener_enqueue_started_at_unix_ns: Option<u64>,
+    pub executor_udp_received_at_unix_ns: Option<u64>,
+    pub executor_redis_enqueue_started_at_unix_ns: Option<u64>,
 }
 
 /// Parses either wire format. Returns `None` for noise (non-signal messages).
@@ -37,6 +47,23 @@ fn parse_json(raw: &str) -> Option<ParsedSignal> {
         .and_then(serde_json::Value::as_str)
         .filter(|id| valid_signal_id(id))
         .map(str::to_owned);
+    let timing = SignalTiming {
+        telegram_message_at_unix_ns: value
+            .get("telegram_message_at_unix_ns")
+            .and_then(serde_json::Value::as_u64),
+        listener_received_at_unix_ns: value
+            .get("listener_received_at_unix_ns")
+            .and_then(serde_json::Value::as_u64),
+        listener_enqueue_started_at_unix_ns: value
+            .get("listener_enqueue_started_at_unix_ns")
+            .and_then(serde_json::Value::as_u64),
+        executor_udp_received_at_unix_ns: value
+            .get("executor_udp_received_at_unix_ns")
+            .and_then(serde_json::Value::as_u64),
+        executor_redis_enqueue_started_at_unix_ns: value
+            .get("executor_redis_enqueue_started_at_unix_ns")
+            .and_then(serde_json::Value::as_u64),
+    };
 
     if let (Some(symbol), Some(side)) = (
         value.get("symbol").and_then(serde_json::Value::as_str),
@@ -46,12 +73,14 @@ fn parse_json(raw: &str) -> Option<ParsedSignal> {
             symbol: normalize_symbol(symbol)?,
             side: Side::parse(side)?,
             signal_id,
+            timing,
         });
     }
 
     let text = value.get("text")?.as_str()?;
     let mut parsed = parse_text(text)?;
     parsed.signal_id = signal_id;
+    parsed.timing = timing;
     Some(parsed)
 }
 
@@ -75,6 +104,7 @@ fn parse_text(raw: &str) -> Option<ParsedSignal> {
                     symbol,
                     side,
                     signal_id: None,
+                    timing: SignalTiming::default(),
                 });
             }
         }

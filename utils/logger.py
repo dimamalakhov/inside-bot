@@ -2,6 +2,7 @@ import logging
 import logging.handlers
 import queue
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -31,7 +32,11 @@ def setup_logger(
 
     handlers = []
     
-    formatter = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+    formatter = logging.Formatter(
+        "%(asctime)s.%(msecs)03dZ %(levelname)s %(message)s",
+        datefmt="%Y-%m-%dT%H:%M:%S",
+    )
+    formatter.converter = time.gmtime
 
     # 1. File Handler (if requested)
     if log_file:

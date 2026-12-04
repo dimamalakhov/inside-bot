@@ -76,6 +76,18 @@ bash deploy/logs.sh listener           # или trader
 - Executor подключается к Binance по HTTPS/WebSocket. Redis обоих узлов не публикуется наружу.
 - Используйте частную VPC или VPN между серверами, а также ограничьте SSH своим административным IP.
 
+## Диагностика времени сигнала
+
+Логи Python и Rust выводят UTC с суффиксом `Z`. События Listener и Executor связываются по `signal_id`; строки могут появляться не в порядке фактического выполнения, потому что очереди и обработчики работают параллельно. Для расчёта задержки используйте временные поля события и длительности, а не порядок строк.
+
+- `SIGNAL_ENQUEUED` — время получения Telegram-сообщения, начала записи в очередь и возврата Redis; `receive_to_enqueue_ms` — локальная длительность Listener.
+- `SIGNAL_UDP_ACK` — время отправки UDP, ожидание в очереди Listener и длительность обмена до подтверждения Executor.
+- `signal bridge timing` — время получения UDP и записи сигнала в очередь Executor; `executor_redis_enqueue_rtt_us` — длительность записи на японском узле.
+- `signal timing` — время начала обработки на Executor и интервалы от Listener/UDP/очереди.
+- `order accepted` — `order_request_started_at_unix_ns`, `order_response_at_unix_ns`, сквозной `listener_to_order_response_us` и локальный `rtt_us` ожидания ответа Binance.
+
+Метки `*_at_unix_ns` — Unix-время в наносекундах для сопоставления серверов. Длительности `*_us` измеряются монотонными часами соответствующего узла и подходят для точного локального замера.
+
 ## Структура
 
 - `telegram_listener.py`, `bridge_client.py` — Telegram-сессии, атомарная очередь и UDP-передача.

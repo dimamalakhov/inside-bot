@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import json
 import os
+import time
 from pathlib import Path
 
 import redis.asyncio as redis
@@ -77,22 +78,26 @@ return 0
 """
 
 
-async def _enqueue_once(signal_id: str, payload: str) -> bool:
+async def _enqueue_once(signal_id: str, payload: str) -> tuple[bool, int]:
     if _redis_client is None:
         raise RuntimeError("Клиент Redis очереди ещё не запущен")
     digest = hashlib.sha256(signal_id.encode("utf-8")).hexdigest()
+    enqueue_started_at_ns = time.time_ns()
+    payload_data = json.loads(payload)
+    payload_data["listener_enqueue_started_at_unix_ns"] = enqueue_started_at_ns
+    queued_payload = json.dumps(payload_data, ensure_ascii=False, separators=(",", ":"))
     inserted = await _redis_client.eval(
         _ENQUEUE_ONCE_SCRIPT,
         2,
         f"signal_seen:{digest}",
         SIGNAL_QUEUE,
         SIGNAL_DEDUP_TTL_SEC,
-        payload,
+        queued_payload,
     )
-    return inserted == 1
+    return inserted == 1, enqueue_started_at_ns
 
 
-async def _enqueue_with_retry(signal_id: str, payload: str) -> bool:
+async def _enqueue_with_retry(signal_id: str, payload: str) -> tuple[bool, int]:
     delay = 0.25
     while True:
         try:
@@ -112,20 +117,38 @@ async def _enqueue_with_retry(signal_id: str, payload: str) -> bool:
 
 async def fast_handler(client: Client, message) -> None:
     """Сохраняет сообщение ровно один раз для всех параллельных сессий."""
+    received_at_ns = time.time_ns()
+    received_monotonic_ns = time.perf_counter_ns()
     message_content = message.caption or message.text
     if not message_content:
         return
 
     signal_id = f"{TARGET_CHAT}:{message.id}"
+    telegram_message_at_ns = int(message.date.timestamp() * 1_000_000_000)
     payload = json.dumps(
-        {"signal_id": signal_id, "text": message_content},
+        {
+            "signal_id": signal_id,
+            "text": message_content,
+            "telegram_message_at_unix_ns": telegram_message_at_ns,
+            "listener_received_at_unix_ns": received_at_ns,
+        },
         ensure_ascii=False,
         separators=(",", ":"),
     )
-    if await _enqueue_with_retry(signal_id, payload):
+    inserted, enqueue_started_at_ns = await _enqueue_with_retry(signal_id, payload)
+    if inserted:
+        enqueued_at_ns = time.time_ns()
+        receive_to_enqueue_ms = (time.perf_counter_ns() - received_monotonic_ns) / 1_000_000
         msg_logger.info(
-            "TG: %s | %s → %s",
-            message.date.isoformat(),
+            "SIGNAL_ENQUEUED signal_id=%s telegram_message_at_unix_ns=%s "
+            "listener_received_at_unix_ns=%s listener_enqueue_started_at_unix_ns=%s "
+            "listener_enqueued_at_unix_ns=%s receive_to_enqueue_ms=%.3f source=%s text=%s",
+            signal_id,
+            telegram_message_at_ns,
+            received_at_ns,
+            enqueue_started_at_ns,
+            enqueued_at_ns,
+            receive_to_enqueue_ms,
             client.name,
             message_content,
         )
@@ -168,11 +191,35 @@ async def dispatch_signal_queue() -> None:
         if item is None:
             continue
 
+        try:
+            signal_payload = json.loads(item)
+            signal_id = signal_payload.get("signal_id", "unknown")
+            enqueue_started_at_ns = signal_payload.get("listener_enqueue_started_at_unix_ns")
+        except (json.JSONDecodeError, AttributeError):
+            signal_id = "unknown"
+            enqueue_started_at_ns = None
+
         # Пока сообщение не отправлено, не берём следующее: сохраняем порядок.
         delay = 0.25
         while True:
             try:
+                udp_started_at_ns = time.time_ns()
+                udp_started_monotonic_ns = time.perf_counter_ns()
+                queue_wait_ms = (
+                    max(0, udp_started_at_ns - enqueue_started_at_ns) / 1_000_000
+                    if isinstance(enqueue_started_at_ns, int)
+                    else None
+                )
                 _bridge_client.send(item)
+                msg_logger.info(
+                    "SIGNAL_UDP_ACK signal_id=%s udp_started_at_unix_ns=%s "
+                    "listener_queue_wait_ms=%s udp_ack_at_unix_ns=%s udp_ack_rtt_ms=%.3f",
+                    signal_id,
+                    udp_started_at_ns,
+                    f"{queue_wait_ms:.3f}" if queue_wait_ms is not None else "unknown",
+                    time.time_ns(),
+                    (time.perf_counter_ns() - udp_started_monotonic_ns) / 1_000_000,
+                )
                 break
             except asyncio.CancelledError:
                 raise
