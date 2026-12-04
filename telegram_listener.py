@@ -63,10 +63,14 @@ _bridge_client: UdpBridgeClient | None = None
 
 _ENQUEUE_ONCE_SCRIPT = """
 if redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[1]) then
-    redis.call('LPUSH', KEYS[2], ARGV[2])
-    return 1
+    local redis_time = redis.call('TIME')
+    local enqueued_at_ns = redis_time[1] .. string.format('%06d', tonumber(redis_time[2])) .. '000'
+    local payload = string.sub(ARGV[2], 1, -2)
+        .. ',"listener_redis_enqueued_at_unix_ns":' .. enqueued_at_ns .. '}'
+    redis.call('LPUSH', KEYS[2], payload)
+    return {1, enqueued_at_ns}
 end
-return 0
+return {0, '0'}
 """
 _RECOVER_PENDING_SCRIPT = """
 local payload = redis.call('RPOP', KEYS[1])
@@ -78,7 +82,7 @@ return 0
 """
 
 
-async def _enqueue_once(signal_id: str, payload: str) -> tuple[bool, int]:
+async def _enqueue_once(signal_id: str, payload: str) -> tuple[bool, int, int]:
     if _redis_client is None:
         raise RuntimeError("Клиент Redis очереди ещё не запущен")
     digest = hashlib.sha256(signal_id.encode("utf-8")).hexdigest()
@@ -86,7 +90,7 @@ async def _enqueue_once(signal_id: str, payload: str) -> tuple[bool, int]:
     payload_data = json.loads(payload)
     payload_data["listener_enqueue_started_at_unix_ns"] = enqueue_started_at_ns
     queued_payload = json.dumps(payload_data, ensure_ascii=False, separators=(",", ":"))
-    inserted = await _redis_client.eval(
+    result = await _redis_client.eval(
         _ENQUEUE_ONCE_SCRIPT,
         2,
         f"signal_seen:{digest}",
@@ -94,10 +98,10 @@ async def _enqueue_once(signal_id: str, payload: str) -> tuple[bool, int]:
         SIGNAL_DEDUP_TTL_SEC,
         queued_payload,
     )
-    return inserted == 1, enqueue_started_at_ns
+    return bool(int(result[0])), enqueue_started_at_ns, int(result[1])
 
 
-async def _enqueue_with_retry(signal_id: str, payload: str) -> tuple[bool, int]:
+async def _enqueue_with_retry(signal_id: str, payload: str) -> tuple[bool, int, int]:
     delay = 0.25
     while True:
         try:
@@ -135,20 +139,26 @@ async def fast_handler(client: Client, message) -> None:
         ensure_ascii=False,
         separators=(",", ":"),
     )
-    inserted, enqueue_started_at_ns = await _enqueue_with_retry(signal_id, payload)
+    inserted, enqueue_started_at_ns, redis_enqueued_at_ns = await _enqueue_with_retry(
+        signal_id, payload
+    )
     if inserted:
-        enqueued_at_ns = time.time_ns()
-        receive_to_enqueue_ms = (time.perf_counter_ns() - received_monotonic_ns) / 1_000_000
+        enqueue_confirmed_at_ns = time.time_ns()
+        receive_to_enqueue_confirmed_ms = (
+            time.perf_counter_ns() - received_monotonic_ns
+        ) / 1_000_000
         msg_logger.info(
             "SIGNAL_ENQUEUED signal_id=%s telegram_message_at_unix_ns=%s "
             "listener_received_at_unix_ns=%s listener_enqueue_started_at_unix_ns=%s "
-            "listener_enqueued_at_unix_ns=%s receive_to_enqueue_ms=%.3f source=%s text=%s",
+            "listener_redis_enqueued_at_unix_ns=%s listener_enqueue_confirmed_at_unix_ns=%s "
+            "receive_to_enqueue_confirmed_ms=%.3f source=%s text=%s",
             signal_id,
             telegram_message_at_ns,
             received_at_ns,
             enqueue_started_at_ns,
-            enqueued_at_ns,
-            receive_to_enqueue_ms,
+            redis_enqueued_at_ns,
+            enqueue_confirmed_at_ns,
+            receive_to_enqueue_confirmed_ms,
             client.name,
             message_content,
         )
@@ -194,10 +204,12 @@ async def dispatch_signal_queue() -> None:
         try:
             signal_payload = json.loads(item)
             signal_id = signal_payload.get("signal_id", "unknown")
-            enqueue_started_at_ns = signal_payload.get("listener_enqueue_started_at_unix_ns")
+            redis_enqueued_at_ns = signal_payload.get(
+                "listener_redis_enqueued_at_unix_ns"
+            )
         except (json.JSONDecodeError, AttributeError):
             signal_id = "unknown"
-            enqueue_started_at_ns = None
+            redis_enqueued_at_ns = None
 
         # Пока сообщение не отправлено, не берём следующее: сохраняем порядок.
         delay = 0.25
@@ -206,15 +218,17 @@ async def dispatch_signal_queue() -> None:
                 udp_started_at_ns = time.time_ns()
                 udp_started_monotonic_ns = time.perf_counter_ns()
                 queue_wait_ms = (
-                    max(0, udp_started_at_ns - enqueue_started_at_ns) / 1_000_000
-                    if isinstance(enqueue_started_at_ns, int)
+                    max(0, udp_started_at_ns - redis_enqueued_at_ns) / 1_000_000
+                    if isinstance(redis_enqueued_at_ns, int)
                     else None
                 )
-                _bridge_client.send(item)
+                await _bridge_client.send_async(item)
                 msg_logger.info(
-                    "SIGNAL_UDP_ACK signal_id=%s udp_started_at_unix_ns=%s "
-                    "listener_queue_wait_ms=%s udp_ack_at_unix_ns=%s udp_ack_rtt_ms=%.3f",
+                    "SIGNAL_UDP_ACK signal_id=%s listener_redis_enqueued_at_unix_ns=%s "
+                    "udp_started_at_unix_ns=%s listener_queue_wait_ms=%s "
+                    "udp_ack_at_unix_ns=%s udp_ack_rtt_ms=%.3f",
                     signal_id,
+                    redis_enqueued_at_ns if isinstance(redis_enqueued_at_ns, int) else "unknown",
                     udp_started_at_ns,
                     f"{queue_wait_ms:.3f}" if queue_wait_ms is not None else "unknown",
                     time.time_ns(),

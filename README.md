@@ -80,8 +80,8 @@ bash deploy/logs.sh listener           # или trader
 
 Логи Python и Rust выводят UTC с суффиксом `Z`. События Listener и Executor связываются по `signal_id`; строки могут появляться не в порядке фактического выполнения, потому что очереди и обработчики работают параллельно. Для расчёта задержки используйте временные поля события и длительности, а не порядок строк.
 
-- `SIGNAL_ENQUEUED` — время получения Telegram-сообщения, начала записи в очередь и возврата Redis; `receive_to_enqueue_ms` — локальная длительность Listener.
-- `SIGNAL_UDP_ACK` — время отправки UDP, ожидание в очереди Listener и длительность обмена до подтверждения Executor.
+- `SIGNAL_ENQUEUED` — время получения сообщения, атомарной записи в очередь Redis и подтверждения записи Listener; `receive_to_enqueue_confirmed_ms` — задержка до возврата Redis-ответа.
+- `SIGNAL_UDP_ACK` — время извлечения сигнала из Redis, ожидание в очереди после фактической записи (`listener_queue_wait_ms`) и длительность обмена до подтверждения Executor. Ожидание UDP ACK выполняется вне asyncio-цикла Listener.
 - `signal bridge timing` — время получения UDP и записи сигнала в очередь Executor; `executor_redis_enqueue_rtt_us` — длительность записи на японском узле.
 - `signal timing` — время начала обработки на Executor и интервалы от Listener/UDP/очереди.
 - `order accepted` — `order_request_started_at_unix_ns`, `order_response_at_unix_ns`, сквозной `listener_to_order_response_us` и локальный `rtt_us` ожидания ответа Binance.

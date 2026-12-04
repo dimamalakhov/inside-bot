@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import json
 import os
@@ -67,6 +68,19 @@ class UdpBridgeClient:
             )
         finally:
             self._socket.settimeout(previous_timeout)
+
+    async def send_async(self, payload: str | bytes) -> None:
+        """Ожидает ACK в отдельном потоке, не блокируя asyncio Listener."""
+        send_task = asyncio.create_task(asyncio.to_thread(self.send, payload))
+        try:
+            await asyncio.shield(send_task)
+        except asyncio.CancelledError:
+            # Не закрываем сокет, пока фоновая отправка ещё может ждать ACK.
+            try:
+                await asyncio.shield(send_task)
+            except Exception:
+                pass
+            raise
 
     def close(self) -> None:
         self._socket.close()
