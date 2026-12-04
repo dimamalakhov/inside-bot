@@ -27,6 +27,7 @@ REDIS_HOST = os.getenv("REDIS_HOST", "redis")
 REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
 REDIS_DB = int(os.getenv("REDIS_DB", "0"))
 TICKERS_HASH = os.getenv("REDIS_TICKERS_HASH", "futures_tickers")
+LEVERAGE_OVERRIDES_HASH = "leverage_overrides"
 CONFIG_FILE = BASE_DIR / "config" / "api_keys.json"
 READY_FILE = Path("/tmp/account-config-ready")
 ERROR_RETRY_INTERVAL = 300
@@ -51,7 +52,9 @@ async def _rate_limited_api_call(call):
             _next_api_request_at = loop.time() + API_REQUEST_INTERVAL
 
 
-async def process_account(key_data: Dict[str, Any], tickers_data: Dict[str, str]) -> bool:
+async def process_account(
+    key_data: Dict[str, Any], tickers_data: Dict[str, str], redis_client
+) -> bool:
     """
     Обработка плеча и маржи для одного аккаунта с раздельным
     и более надежным хэндлингом ошибок.
@@ -101,10 +104,72 @@ async def process_account(key_data: Dict[str, Any], tickers_data: Dict[str, str]
                     )
                     log.info("[%s] Установлено плечо %sx для %s", owner, leverage, cleaned_symbol)
                 except BinanceAPIException as e:
-                    log.error("[%s] Ошибка установки плеча для %s: %s", owner, cleaned_symbol, e)
-                    success = False
-                    if e.code in (-2015, -1003, -1015):
-                        break
+                    if e.code != -4028:
+                        log.error("[%s] Ошибка установки плеча для %s: %s", owner, cleaned_symbol, e)
+                        success = False
+                        if e.code in (-2015, -1003, -1015):
+                            break
+                        continue
+
+                    # У разных контрактов Binance разные допустимые ступени плеча.
+                    # Подбираем наибольшее значение ниже запрошенного и отражаем его
+                    # в Redis, чтобы расчёт позиции соответствовал настройке аккаунта.
+                    applied_leverage = None
+                    for fallback_leverage in range(leverage - 1, 0, -1):
+                        try:
+                            await _rate_limited_api_call(
+                                lambda value=fallback_leverage: client.futures_change_leverage(
+                                    symbol=cleaned_symbol, leverage=value
+                                )
+                            )
+                            applied_leverage = fallback_leverage
+                            break
+                        except BinanceAPIException as fallback_error:
+                            if fallback_error.code == -4028:
+                                continue
+                            log.error(
+                                "[%s] Не удалось подобрать плечо для %s: %s",
+                                owner,
+                                cleaned_symbol,
+                                fallback_error,
+                            )
+                            success = False
+                            if fallback_error.code in (-2015, -1003, -1015):
+                                break
+                            break
+                        except Exception as fallback_error:
+                            log.error(
+                                "[%s] Ошибка подбора плеча для %s: %s",
+                                owner,
+                                cleaned_symbol,
+                                fallback_error,
+                            )
+                            success = False
+                            break
+
+                    if applied_leverage is None:
+                        log.error(
+                            "[%s] Binance не принял ни одно плечо ниже %sx для %s",
+                            owner,
+                            leverage,
+                            cleaned_symbol,
+                        )
+                        success = False
+                        continue
+
+                    ticker["leverage"] = applied_leverage
+                    tickers_data[symbol] = json.dumps(ticker)
+                    await redis_client.hset(TICKERS_HASH, cleaned_symbol, tickers_data[symbol])
+                    await redis_client.hset(
+                        LEVERAGE_OVERRIDES_HASH, cleaned_symbol, str(applied_leverage)
+                    )
+                    log.warning(
+                        "[%s] Для %s Binance ограничил плечо: запрошено %sx, применено %sx",
+                        owner,
+                        cleaned_symbol,
+                        leverage,
+                        applied_leverage,
+                    )
                 except Exception as e:
                     log.error("[%s] Ошибка API при установке плеча для %s: %s", owner, cleaned_symbol, e)
                     success = False
@@ -166,7 +231,7 @@ async def run_main_cycle(redis_client, api_keys_groups):
                 if group_name in ['founders', 'friends', 'clients']:
                     for key_data in group_keys:
                         owners_in_iteration.append(key_data['owner'])
-                        tasks.append(process_account(key_data, tickers_data))
+                        tasks.append(process_account(key_data, tickers_data, redis_client))
             if tasks:
                 results = await asyncio.gather(*tasks, return_exceptions=True)
                 all_successful = all(result is True for result in results)

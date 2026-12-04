@@ -37,6 +37,7 @@ REDIS_HOST = os.getenv("REDIS_HOST", "redis")
 REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
 REDIS_DB = int(os.getenv("REDIS_DB", "0"))
 TICKERS_HASH = os.getenv("REDIS_TICKERS_HASH", "futures_tickers")
+LEVERAGE_OVERRIDES_HASH = "leverage_overrides"
 CONFIG_FILE = Path("./config/api_keys.json")
 # Кроссплатформенная настройка политики цикла событий для Windows
 if platform.system() == 'Windows':
@@ -72,7 +73,7 @@ def resolve_leverage(symbol: str, leverages: dict[str, Any]) -> int:
     return int(available) if available < 10 else 10
 
 
-async def update_symbol_ticker(exchange, symbol, redis_client, leverages):
+async def update_symbol_ticker(exchange, symbol, redis_client, leverages, leverage_overrides):
     """
     Подписывается на обновления для отдельного символа и сразу обновляет
     глобальный словарь ticker_data и Redis.
@@ -84,8 +85,11 @@ async def update_symbol_ticker(exchange, symbol, redis_client, leverages):
             market = exchange.markets[symbol]
             last = ticker.get("last")
             min_qty = market["limits"]["amount"]["min"]
+            redis_symbol_key = format_symbol_key(symbol)
 
-            leverage = resolve_leverage(symbol, leverages)
+            leverage = leverage_overrides.get(redis_symbol_key)
+            if leverage is None:
+                leverage = resolve_leverage(symbol, leverages)
 
             # Формируем данные с меткой времени
             data = {
@@ -94,10 +98,6 @@ async def update_symbol_ticker(exchange, symbol, redis_client, leverages):
                 "leverage": leverage,
                 "timestamp": time.time()
             }
-
-            # Преобразуем символ в формат, используемый другими сервисами
-            # Например, 'TRX/USDT:USDT' -> 'TRXUSDT'
-            redis_symbol_key = format_symbol_key(symbol)
 
             # Пишем обновлённую цену и плечо в Redis для торгового движка.
             await redis_client.hset(TICKERS_HASH, redis_symbol_key, json.dumps(data))
@@ -112,6 +112,25 @@ async def update_symbol_ticker(exchange, symbol, redis_client, leverages):
 async def main():
     # Инициализируем асинхронного клиента Redis (убедитесь, что параметры подключения совпадают)
     redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, db=REDIS_DB, decode_responses=True)
+    leverage_overrides = {
+        key: int(value)
+        for key, value in (await redis_client.hgetall(LEVERAGE_OVERRIDES_HASH)).items()
+        if value.isdigit() and int(value) > 0
+    }
+
+    async def refresh_leverage_overrides():
+        while True:
+            try:
+                values = await redis_client.hgetall(LEVERAGE_OVERRIDES_HASH)
+                leverage_overrides.clear()
+                leverage_overrides.update(
+                    (key, int(value))
+                    for key, value in values.items()
+                    if value.isdigit() and int(value) > 0
+                )
+            except Exception as error:
+                log.warning("Не удалось обновить переопределения плеча: %s", error)
+            await asyncio.sleep(10)
 
     if not CONFIG_FILE.exists():
         log.critical("Файл конфигурации не найден: %s", CONFIG_FILE)
@@ -150,16 +169,22 @@ async def main():
         leverages = {}
 
     try:
+        override_task = asyncio.create_task(refresh_leverage_overrides())
         tasks = []
         # Запускаем отдельную задачу обновления для каждого символа
         for symbol in symbols:
             tasks.append(
                 asyncio.create_task(
-                    update_symbol_ticker(exchange, symbol, redis_client, leverages)
+                    update_symbol_ticker(
+                        exchange, symbol, redis_client, leverages, leverage_overrides
+                    )
                 )
             )
         await asyncio.gather(*tasks)
     finally:
+        if "override_task" in locals():
+            override_task.cancel()
+            await asyncio.gather(override_task, return_exceptions=True)
         for task in tasks:
             task.cancel()
         if tasks:
