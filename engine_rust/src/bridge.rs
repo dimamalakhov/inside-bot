@@ -204,7 +204,7 @@ pub async fn run(
                         signal_id = signal_id.as_deref().unwrap_or("unknown"),
                         listener_received_at_unix_ns = ?listener_received_at_unix_ns,
                         listener_enqueue_started_at_unix_ns = ?listener_enqueue_started_at_unix_ns,
-                        executor_udp_received_at_unix_ns,
+                        executor_udp_received_at_unix_ns = udp_received_at_unix_ns,
                         executor_redis_enqueue_started_at_unix_ns = redis_enqueue_started_at_unix_ns,
                         executor_redis_enqueued_at_unix_ns = redis_enqueued_at_unix_ns,
                         listener_to_executor_udp_us = ?listener_to_udp_us,
