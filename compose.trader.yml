@@ -17,6 +17,8 @@ services:
         max-size: "10m"
         max-file: "3"
     security_opt: ["no-new-privileges:true"]
+    # Официальный entrypoint меняет права /data и понижает привилегии до redis.
+    cap_add: ["DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"]
     cap_drop: ["ALL"]
 
   price-streamer:
@@ -35,7 +37,6 @@ services:
         condition: service_healthy
     volumes:
       - ./config/api_keys.json:/app/config/api_keys.json:ro
-      - ./.env:/app/.env:ro
       - ./logs:/logs
     networks: [inside]
     security_opt: ["no-new-privileges:true"]
@@ -59,7 +60,6 @@ services:
         condition: service_healthy
     volumes:
       - ./config/api_keys.json:/app/config/api_keys.json:ro
-      - ./.env:/app/.env:ro
       - ./logs:/logs
     networks: [inside]
     security_opt: ["no-new-privileges:true"]
@@ -87,7 +87,6 @@ services:
       start_period: 30s
     volumes:
       - ./config/api_keys.json:/app/config/api_keys.json:ro
-      - ./.env:/app/.env:ro
       - ./logs:/logs
     networks: [inside]
     security_opt: ["no-new-privileges:true"]
@@ -113,7 +112,6 @@ services:
         condition: service_healthy
     volumes:
       - ./config/api_keys.json:/app/config/api_keys.json:ro
-      - ./.env:/app/.env:ro
     networks: [inside]
     ports:
       - "5005:5005/udp"

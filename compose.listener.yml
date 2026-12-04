@@ -12,6 +12,8 @@ services:
       timeout: 3s
       retries: 12
     security_opt: ["no-new-privileges:true"]
+    # Официальный entrypoint меняет права /data и понижает привилегии до redis.
+    cap_add: ["DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"]
     cap_drop: ["ALL"]
     logging:
       driver: json-file
@@ -39,7 +41,6 @@ services:
     volumes:
       - ./sessions:/app/sessions
       - ./logs:/app/logs
-      - ./.env:/app/.env:ro
     networks: [inside]
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
