@@ -31,6 +31,22 @@ fn percent_to_bps(name: &str, maximum: f64) -> anyhow::Result<u64> {
     Ok(bps)
 }
 
+fn excluded_base_symbols() -> Vec<String> {
+    let raw = var("EXCLUDED_BASE_SYMBOLS").unwrap_or_else(|| {
+        "BTC,ETH,USDT,USDC,BNB,XRP,SOL,TRX,HYPE,ZEC".to_string()
+    });
+    let mut symbols: Vec<String> = raw
+        .split(',')
+        .map(|symbol| symbol.trim().trim_start_matches(['#', '$']).to_ascii_uppercase())
+        .filter(|symbol| {
+            !symbol.is_empty() && symbol.chars().all(|character| character.is_ascii_alphanumeric())
+        })
+        .collect();
+    symbols.sort_unstable();
+    symbols.dedup();
+    symbols
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     // ---- Redis -----------------------------------------------------------
@@ -51,6 +67,7 @@ pub struct Config {
     pub trade_allocation_bps: u64,
     pub tp_bps: u64,
     pub sl_bps: u64,
+    pub excluded_base_symbols: Vec<String>,
 
     // ---- Bridge (EU -> Tokyo UDP) ----------------------------------------
     pub bridge_port: u16,
@@ -81,6 +98,7 @@ impl Config {
             trade_allocation_bps: percent_to_bps("TRADE_ALLOCATION_PERCENT", 100.0)?,
             tp_bps: percent_to_bps("TP_PERCENT", 5_000.0)?,
             sl_bps: percent_to_bps("SL_PERCENT", 5_000.0)?,
+            excluded_base_symbols: excluded_base_symbols(),
 
             bridge_port: 5005,
 
@@ -95,11 +113,12 @@ impl Config {
     /// Human-readable summary printed on startup (never contains secrets).
     pub fn summary(&self) -> String {
         format!(
-            "binance=production allocation={}bps tp={}bps sl={}bps | \
+            "binance=production allocation={}bps tp={}bps sl={}bps excluded_base_symbols={:?} | \
              redis={} queue={} tickers={} balances={} prefix={}* | ws={} | bridge_udp={}",
             self.trade_allocation_bps,
             self.tp_bps,
             self.sl_bps,
+            self.excluded_base_symbols,
             self.redis_url,
             self.queue_name,
             self.tickers_hash,
@@ -112,6 +131,17 @@ impl Config {
 
     pub fn balance_key(&self, owner: &str) -> String {
         format!("{}{}", self.balance_key_prefix, owner)
+    }
+
+    pub fn excluded_base_symbol<'a>(&'a self, symbol: &str) -> Option<&'a str> {
+        let base = ["USDT", "USDC", "BUSD", "FDUSD"]
+            .iter()
+            .find_map(|quote| symbol.strip_suffix(quote))
+            .unwrap_or(symbol);
+        self.excluded_base_symbols
+            .iter()
+            .find(|excluded| excluded.as_str() == base)
+            .map(String::as_str)
     }
 }
 
@@ -135,6 +165,7 @@ mod tests {
             trade_allocation_bps: 3_000,
             tp_bps: 30,
             sl_bps: 30,
+            excluded_base_symbols: vec!["BTC".into()],
             bridge_port: 5005,
             ticker_update_interval_ms: 100,
             balance_update_interval_ms: 500,

@@ -118,6 +118,17 @@ impl TradeExecutor {
 
         Metrics::inc(&self.metrics.signals);
 
+        if let Some(base_symbol) = self.cfg.excluded_base_symbol(&parsed.symbol) {
+            info!(
+                signal_id = parsed.signal_id.as_deref().unwrap_or("unknown"),
+                symbol = %parsed.symbol,
+                base_symbol = %base_symbol,
+                side = %parsed.side,
+                "excluded symbol signal skipped"
+            );
+            return;
+        }
+
         if !self.dedup.check_and_mark(
             parsed.signal_id.as_deref(),
             &parsed.symbol,
